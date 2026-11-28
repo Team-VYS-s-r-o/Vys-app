@@ -3,7 +3,7 @@
 import { AnimatePresence, motion, useReducedMotion, useSpring, useTransform } from 'framer-motion';
 import { useEffect, useRef, useState } from 'react';
 
-import { ProgramMascot, mascotClipFor, mascotDwellSeconds } from '@/components/program-mascot';
+import { ProgramMascot, mascotClipFor, mascotDwellSeconds, type MascotClip } from '@/components/program-mascot';
 
 /**
  * Jak vypadá trénink: 60 minut rozdělených do pěti částí. Vlevo ciferník,
@@ -14,14 +14,16 @@ import { ProgramMascot, mascotClipFor, mascotDwellSeconds } from '@/components/p
 
 const EASE = [0.22, 1, 0.36, 1] as const;
 
-export type DialPhase = { from: number; to: number; title: string; text: string; color: string };
+export type DialPhase = { from: number; to: number; title: string; text: string; color: string; /** Klip kocoura; bez něj se vybere podle názvu části. */ clip?: MascotClip };
+
+const clipOf = (phase: DialPhase) => phase.clip ?? mascotClipFor(phase.title);
 
 const TRAINING_PHASES: DialPhase[] = [
-  { from: 0, to: 15, title: 'Rozcvička hrou', text: 'Honička nebo hra. Tělo se zahřeje a nikdo nestojí.', color: '#FFB21A' },
-  { from: 15, to: 25, title: 'Průprava', text: 'Cviky, které tělo připraví na dnešní trik.', color: '#B23BFF' },
-  { from: 25, to: 40, title: 'Trik dne', text: 'Nový trik krok za krokem, s dopomocí trenéra.', color: '#F12BB3' },
-  { from: 40, to: 55, title: 'Variace a dráha', text: 'Trik obměníme a zapojíme do překážkové dráhy.', color: '#8B1DFF' },
-  { from: 55, to: 60, title: 'Protažení', text: 'Zklidnění, protažení a co se dnes povedlo.', color: '#22D3EE' },
+  { from: 0, to: 15, title: 'Rozcvička hrou', text: 'Honička nebo hra. Tělo se zahřeje a nikdo nestojí.', color: '#FFB21A', clip: 'warm' },
+  { from: 15, to: 25, title: 'Průprava', text: 'Cviky, které tělo připraví na dnešní trik.', color: '#B23BFF', clip: 'challenge' },
+  { from: 25, to: 40, title: 'Trik dne', text: 'Nový trik krok za krokem, s dopomocí trenéra.', color: '#F12BB3', clip: 'workshop' },
+  { from: 40, to: 55, title: 'Variace a dráha', text: 'Trik obměníme a zapojíme do překážkové dráhy.', color: '#8B1DFF', clip: 'show' },
+  { from: 55, to: 60, title: 'Protažení', text: 'Zklidnění, protažení a co se dnes povedlo.', color: '#22D3EE', clip: 'stretch' },
 ];
 
 const AUTO_MS = 3400;
@@ -35,7 +37,7 @@ function clockLabel(startMinutes: number, offset: number) {
 }
 
 export function TrainingTimeline() {
-  return <PhaseDial phases={TRAINING_PHASES} total={60} />;
+  return <PhaseDial phases={TRAINING_PHASES} total={60} mascot />;
 }
 
 /**
@@ -148,10 +150,34 @@ export function PhaseDial({
         {mascot ? (
           <>
             <div aria-hidden className="pointer-events-none absolute inset-[13%] rounded-full bg-[radial-gradient(circle_at_50%_36%,rgba(255,255,255,0.2),rgba(255,255,255,0.05)_58%,transparent_74%)]" />
+            {!withClock ? (
+              // Kolik minut část trvá: velké číslo za kocourem, jen jako podklad.
+              <div aria-hidden className="pointer-events-none absolute inset-0 flex items-center justify-center opacity-[0.26]" style={{ containerType: 'inline-size' }}>
+                <motion.span
+                  key={`big-${active}`}
+                  initial={reduced ? false : { opacity: 0, scale: 0.82, filter: 'blur(12px)' }}
+                  animate={{ opacity: 1, scale: 1, filter: 'blur(0px)' }}
+                  transition={{ duration: 0.6, ease: EASE }}
+                  className="-translate-y-[6%] select-none font-black leading-none"
+                  style={{
+                    fontSize: '50cqw',
+                    letterSpacing: '0.02em',
+                    fontVariantNumeric: 'tabular-nums',
+                    // Nahoře barva části, dolů se číslo ztrácí do pozadí ciferníku.
+                    backgroundImage: `linear-gradient(180deg, ${phase.color} 8%, ${phase.color}55 78%, ${phase.color}00 100%)`,
+                    WebkitBackgroundClip: 'text',
+                    backgroundClip: 'text',
+                    color: 'transparent',
+                  }}
+                >
+                  {phase.to - phase.from}
+                </motion.span>
+              </div>
+            ) : null}
             <div className="pointer-events-none absolute inset-[3%]">
               <ProgramMascot
-                clip={mascotClipFor(phase.title)}
-                next={mascotClipFor(PHASES[(active + 1) % PHASES.length].title)}
+                clip={clipOf(phase)}
+                next={clipOf(PHASES[(active + 1) % PHASES.length])}
                 index={active}
                 playing={inView}
                 loop={!auto}
@@ -236,7 +262,7 @@ export function PhaseDial({
                     style={{ background: item.color }}
                     initial={{ width: '0%' }}
                     animate={{ width: '100%' }}
-                    transition={{ duration: mascot ? mascotDwellSeconds(mascotClipFor(item.title)) : AUTO_MS / 1000, ease: 'linear' }}
+                    transition={{ duration: mascot ? mascotDwellSeconds(clipOf(item)) : AUTO_MS / 1000, ease: 'linear' }}
                   />
                 ) : null}
                 <motion.span
