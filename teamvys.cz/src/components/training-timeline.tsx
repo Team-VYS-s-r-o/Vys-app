@@ -150,31 +150,30 @@ export function PhaseDial({
         {mascot ? (
           <>
             <div aria-hidden className="pointer-events-none absolute inset-[13%] rounded-full bg-[radial-gradient(circle_at_50%_36%,rgba(255,255,255,0.2),rgba(255,255,255,0.05)_58%,transparent_74%)]" />
-            {!withClock ? (
-              // Kolik minut část trvá: velké číslo za kocourem, jen jako podklad.
-              <div aria-hidden className="pointer-events-none absolute inset-0 flex items-center justify-center opacity-[0.26]" style={{ containerType: 'inline-size' }}>
-                <motion.span
-                  key={`big-${active}`}
-                  initial={reduced ? false : { opacity: 0, scale: 0.82, filter: 'blur(12px)' }}
-                  animate={{ opacity: 1, scale: 1, filter: 'blur(0px)' }}
-                  transition={{ duration: 0.6, ease: EASE }}
-                  className="-translate-y-[6%] select-none font-black leading-none"
-                  style={{
-                    fontSize: '50cqw',
-                    letterSpacing: '0.02em',
-                    fontVariantNumeric: 'tabular-nums',
-                    // Nahoře barva části, dolů se číslo ztrácí do pozadí ciferníku.
-                    backgroundImage: `linear-gradient(180deg, ${phase.color} 8%, ${phase.color}55 78%, ${phase.color}00 100%)`,
-                    WebkitBackgroundClip: 'text',
-                    backgroundClip: 'text',
-                    color: 'transparent',
-                  }}
-                >
-                  {phase.to - phase.from}
-                </motion.span>
-              </div>
-            ) : null}
-            <div className="pointer-events-none absolute inset-[3%]">
+            {/* Kolik minut část trvá: velké číslo za kocourem, jen jako podklad. */}
+            <div aria-hidden className="pointer-events-none absolute inset-0 flex items-center justify-center opacity-[0.26]" style={{ containerType: 'inline-size' }}>
+              <motion.span
+                key={`big-${active}`}
+                initial={reduced ? false : { opacity: 0, scale: 0.82, filter: 'blur(12px)' }}
+                animate={{ opacity: 1, scale: 1, filter: 'blur(0px)' }}
+                transition={{ duration: 0.6, ease: EASE }}
+                className="-translate-y-[6%] select-none font-black leading-none"
+                style={{
+                  fontSize: String(phase.to - phase.from).length > 2 ? '36cqw' : '50cqw',
+                  letterSpacing: '0.02em',
+                  fontVariantNumeric: 'tabular-nums',
+                  // Nahoře barva části, dolů se číslo ztrácí do pozadí ciferníku.
+                  backgroundImage: `linear-gradient(180deg, ${phase.color} 8%, ${phase.color}55 78%, ${phase.color}00 100%)`,
+                  WebkitBackgroundClip: 'text',
+                  backgroundClip: 'text',
+                  color: 'transparent',
+                }}
+              >
+                {phase.to - phase.from}
+              </motion.span>
+            </div>
+            {/* Bez pilulky pod nohama má kocour víc místa: je o kousek větší a stojí níž. */}
+            <div className="pointer-events-none absolute -inset-[1%] translate-y-[2.5%]">
               <ProgramMascot
                 clip={clipOf(phase)}
                 next={clipOf(PHASES[(active + 1) % PHASES.length])}
@@ -186,19 +185,6 @@ export function PhaseDial({
                   if (auto) setActive((i) => (i + 1) % PHASES.length);
                 }}
               />
-            </div>
-            {/* Čas části: od kdy do kdy (u tréninku bez hodin délka v minutách). */}
-            <div className="pointer-events-none absolute inset-x-0 bottom-[13%] flex justify-center">
-              <motion.p
-                key={`range-${active}`}
-                initial={{ opacity: 0, y: 6 }}
-                animate={{ opacity: 1, y: 0 }}
-                transition={{ duration: 0.35, ease: EASE }}
-                className="rounded-full px-3.5 py-1 text-sm font-black text-[#0B0B10] shadow-[0_6px_18px_rgba(0,0,0,0.45)] md:text-base"
-                style={{ background: phase.color, fontVariantNumeric: 'tabular-nums' }}
-              >
-                {withClock ? `${clockLabel(clockStart, phase.from)}–${clockLabel(clockStart, phase.to)}` : `${phase.to - phase.from} minut`}
-              </motion.p>
             </div>
           </>
         ) : (
