@@ -7,6 +7,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 
 import { AppGuide, PASS_GUIDE_STEPS, type GuideStep } from '@/components/app-guide';
 import { PhaseDial, type DialPhase } from '@/components/training-timeline';
+import { WorkshopFilm } from '@/components/workshop-sections';
 import { useAdminCreatedProducts } from '@/lib/admin-created-products';
 import type { ParentProduct } from '@/lib/portal-content';
 
@@ -643,7 +644,14 @@ export function WorkshopShowcase() {
   const index = Math.min(active, Math.max(0, workshops.length - 1));
 
   if (loading) return <WorkshopSkeleton />;
-  if (workshops.length === 0) return <WorkshopComingSoon />;
+  if (workshops.length === 0) {
+    return (
+      <>
+        <WorkshopComingSoon />
+        <WorkshopFilm />
+      </>
+    );
+  }
 
   const view = workshops[index];
   return (
@@ -651,6 +659,7 @@ export function WorkshopShowcase() {
       <section className="section-shell pb-20 md:pb-28">
         <WorkshopCarousel workshops={workshops} active={index} onChange={setActive} />
       </section>
+      <WorkshopFilm />
       <motion.div key={view.id} initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ duration: 0.45, ease: EASE }}>
         <WorkshopProgram view={view} />
         <WorkshopNotes view={view} />
