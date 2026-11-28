@@ -148,7 +148,7 @@ export function PhaseDial({
         {mascot ? (
           <>
             <div aria-hidden className="pointer-events-none absolute inset-[13%] rounded-full bg-[radial-gradient(circle_at_50%_36%,rgba(255,255,255,0.2),rgba(255,255,255,0.05)_58%,transparent_74%)]" />
-            <div className="pointer-events-none absolute inset-[9%]">
+            <div className="pointer-events-none absolute inset-[3%]">
               <ProgramMascot
                 clip={mascotClipFor(phase.title)}
                 next={mascotClipFor(PHASES[(active + 1) % PHASES.length].title)}
@@ -160,6 +160,19 @@ export function PhaseDial({
                   if (auto) setActive((i) => (i + 1) % PHASES.length);
                 }}
               />
+            </div>
+            {/* Čas části: od kdy do kdy (u tréninku bez hodin délka v minutách). */}
+            <div className="pointer-events-none absolute inset-x-0 bottom-[13%] flex justify-center">
+              <motion.p
+                key={`range-${active}`}
+                initial={{ opacity: 0, y: 6 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ duration: 0.35, ease: EASE }}
+                className="rounded-full px-3.5 py-1 text-sm font-black text-[#0B0B10] shadow-[0_6px_18px_rgba(0,0,0,0.45)] md:text-base"
+                style={{ background: phase.color, fontVariantNumeric: 'tabular-nums' }}
+              >
+                {withClock ? `${clockLabel(clockStart, phase.from)}–${clockLabel(clockStart, phase.to)}` : `${phase.to - phase.from} minut`}
+              </motion.p>
             </div>
           </>
         ) : (

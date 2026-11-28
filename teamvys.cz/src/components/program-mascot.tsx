@@ -12,8 +12,6 @@ import { useEffect, useRef } from 'react';
  * `.webm` (VP9 s alfou pro ostatní) a `.webp` (první snímek).
  */
 
-const EASE = [0.22, 1, 0.36, 1] as const;
-
 export type MascotClip = 'hello' | 'warm' | 'show' | 'workshop' | 'challenge' | 'stretch' | 'merch';
 
 /** Pořadí je důležité: první shoda vyhrává. Názvy se porovnávají bez diakritiky. */
@@ -27,17 +25,15 @@ const RULES: [RegExp, MascotClip][] = [
 ];
 
 export function mascotClipFor(title: string): MascotClip {
-  const plain = title.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
+  const plain = title.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
   return RULES.find(([pattern]) => pattern.test(plain))?.[1] ?? 'hello';
 }
 
-const SHORT_CLIP_S = 2.5;
-
-/** Jak dlouho klip u části běží (krátké dvakrát) — podle toho jede proužek pod vybraným řádkem. */
-const DWELL_S: Record<MascotClip, number> = { hello: 4.6, warm: 4.6, show: 3.3, workshop: 4.4, challenge: 3.4, stretch: 2.6, merch: 3.9 };
-export const mascotDwellSeconds = (clip: MascotClip) => DWELL_S[clip];
-
 const base = (clip: MascotClip) => `/workshopy/program/${clip}`;
+
+/** Délka klipů v sekundách — podle ní jede proužek pod vybraným řádkem. */
+const DWELL_S: Record<MascotClip, number> = { hello: 4.5, warm: 4.4, show: 4.7, workshop: 4.3, challenge: 5, stretch: 5, merch: 3 };
+export const mascotDwellSeconds = (clip: MascotClip) => DWELL_S[clip];
 
 function Sources({ clip }: { clip: MascotClip }) {
   return (
@@ -51,7 +47,6 @@ function Sources({ clip }: { clip: MascotClip }) {
 
 function Clip({ clip, playing, loop, onEnded }: { clip: MascotClip; playing: boolean; loop: boolean; onEnded: () => void }) {
   const ref = useRef<HTMLVideoElement | null>(null);
-  const plays = useRef(0);
 
   useEffect(() => {
     const video = ref.current;
@@ -69,17 +64,7 @@ function Clip({ clip, playing, loop, onEnded }: { clip: MascotClip; playing: boo
       preload="auto"
       loop={loop}
       poster={`${base(clip)}.webp`}
-      onEnded={(event) => {
-        // Krátký klip (pod 2,5 s) se přehraje dvakrát, ať se část nepřepne dřív, než si ji člověk přečte.
-        const video = event.currentTarget;
-        plays.current += 1;
-        if (video.duration < SHORT_CLIP_S && plays.current < 2) {
-          video.currentTime = 0;
-          video.play().catch(() => undefined);
-          return;
-        }
-        onEnded();
-      }}
+      onEnded={onEnded}
       className="h-full w-full select-none object-contain"
     >
       <Sources clip={clip} />
@@ -126,23 +111,16 @@ export function ProgramMascot({
   }, [next, clip, still]);
 
   return (
-    <div
-      aria-hidden
-      className="relative h-full w-full"
-      style={{
-        // Okraj do ztracena: klipy od pasu nahoru končí hranou záběru, ta se tu rozplyne.
-        maskImage: 'radial-gradient(circle closest-side, #000 82%, transparent 96%)',
-        WebkitMaskImage: 'radial-gradient(circle closest-side, #000 82%, transparent 96%)',
-      }}
-    >
+    <div aria-hidden className="relative h-full w-full">
+      {/* Každý klip začíná i končí ve stejném postoji na stejném místě, takže stačí krátké prolnutí. */}
       <AnimatePresence initial={false}>
         <motion.div
           key={`${index}-${clip}`}
           className="absolute inset-0"
-          initial={{ opacity: 0, scale: 0.86, y: 14 }}
-          animate={{ opacity: 1, scale: 1, y: 0 }}
-          exit={{ opacity: 0, scale: 0.94 }}
-          transition={{ duration: 0.38, ease: EASE }}
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          transition={{ duration: 0.22, ease: 'linear' }}
         >
           {still ? (
             // eslint-disable-next-line @next/next/no-img-element
