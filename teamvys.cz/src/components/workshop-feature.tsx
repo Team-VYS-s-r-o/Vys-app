@@ -509,7 +509,7 @@ function WorkshopProgram({ view }: { view: WorkshopView }) {
       <h2 className="text-balance text-3xl font-black leading-[1.02] tracking-tight text-white md:text-6xl">Jak to bude probíhat</h2>
       <p className="mt-4 max-w-xl text-base font-medium leading-7 text-white/65 md:text-lg">{timeNote}</p>
       <div className="mt-10 md:mt-12">
-        <PhaseDial key={view.id} phases={view.phases} total={view.totalMinutes} clockStart={view.startMinutes ?? undefined} compact mascot />
+        <PhaseDial key={view.id} phases={view.phases} total={view.totalMinutes} clockStart={view.startMinutes ?? undefined} compact />
       </div>
     </section>
   );
