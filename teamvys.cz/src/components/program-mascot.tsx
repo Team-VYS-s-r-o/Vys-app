@@ -32,7 +32,7 @@ export function mascotClipFor(title: string): MascotClip {
 const base = (clip: MascotClip) => `/workshopy/program/${clip}`;
 
 /** Délka klipů v sekundách — podle ní jede proužek pod vybraným řádkem. */
-const DWELL_S: Record<MascotClip, number> = { hello: 4.5, warm: 4.4, show: 4.7, workshop: 4.3, challenge: 5, stretch: 5, merch: 3 };
+const DWELL_S: Record<MascotClip, number> = { hello: 4.5, warm: 4.4, show: 4.7, workshop: 4.3, challenge: 5, stretch: 5, merch: 4.8 };
 export const mascotDwellSeconds = (clip: MascotClip) => DWELL_S[clip];
 
 function Sources({ clip }: { clip: MascotClip }) {
