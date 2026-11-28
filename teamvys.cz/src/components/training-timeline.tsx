@@ -3,6 +3,8 @@
 import { AnimatePresence, motion, useReducedMotion, useSpring, useTransform } from 'framer-motion';
 import { useEffect, useRef, useState } from 'react';
 
+import { ProgramMascot, mascotClipFor, mascotDwellSeconds } from '@/components/program-mascot';
+
 /**
  * Jak vypadá trénink: 60 minut rozdělených do pěti částí. Vlevo ciferník,
  * na kterém svítí právě vybraná část, vpravo pět řádků. Části se samy střídají,
@@ -23,6 +25,8 @@ const TRAINING_PHASES: DialPhase[] = [
 ];
 
 const AUTO_MS = 3400;
+/** S kocourem přepíná část konec jeho klipu; tohle je jen pojistka, kdyby se video nenačetlo. */
+const MASCOT_FALLBACK_MS = 6500;
 
 /** Čas na hodinách: začátek akce + minuty od začátku → „15:05". */
 function clockLabel(startMinutes: number, offset: number) {
@@ -38,7 +42,21 @@ export function TrainingTimeline() {
  * Ciferník s částmi programu. Bez `clockStart` ukazuje délku části v minutách
  * (trénink), s `clockStart` (minuty od půlnoci) skutečný čas na hodinách (workshop).
  */
-export function PhaseDial({ phases, total, clockStart, compact = false }: { phases: DialPhase[]; total: number; clockStart?: number; /** Hodně částí: řádky jsou nízké a popis má jen vybraná. */ compact?: boolean }) {
+export function PhaseDial({
+  phases,
+  total,
+  clockStart,
+  compact = false,
+  mascot = false,
+}: {
+  phases: DialPhase[];
+  total: number;
+  clockStart?: number;
+  /** Hodně částí: řádky jsou nízké a popis má jen vybraná. */
+  compact?: boolean;
+  /** Uprostřed místo času kocour, který dělá to, co se v dané části děje (workshop). */
+  mascot?: boolean;
+}) {
   const PHASES = phases;
   const GAP = total * 0.015; // mezera mezi oblouky v „minutách"
   const withClock = typeof clockStart === 'number';
@@ -60,9 +78,9 @@ export function PhaseDial({ phases, total, clockStart, compact = false }: { phas
 
   useEffect(() => {
     if (!running) return;
-    const id = window.setTimeout(() => setActive((i) => (i + 1) % PHASES.length), AUTO_MS);
+    const id = window.setTimeout(() => setActive((i) => (i + 1) % PHASES.length), mascot ? MASCOT_FALLBACK_MS : AUTO_MS);
     return () => window.clearTimeout(id);
-  }, [running, active]);
+  }, [running, active, mascot]);
 
   const phase = PHASES[active];
 
@@ -127,29 +145,48 @@ export function PhaseDial({ phases, total, clockStart, compact = false }: { phas
           <motion.circle cx={handX} cy={handY} r="11" fill="none" stroke="#fff" strokeOpacity="0.35" strokeWidth="1.5" />
           <motion.circle cx={handX} cy={handY} r="6.5" fill="#fff" />
         </svg>
-        <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center text-center">
-          <motion.p
-            key={`minutes-${active}`}
-            initial={{ opacity: 0, y: 14, scale: 0.9 }}
-            animate={{ opacity: 1, y: 0, scale: 1 }}
-            transition={{ duration: 0.45, ease: EASE }}
-            className={`font-black leading-none tracking-tight text-white ${withClock ? 'text-6xl md:text-7xl' : 'text-7xl md:text-8xl'}`}
-            style={{ fontVariantNumeric: 'tabular-nums' }}
-          >
-            {withClock ? clockLabel(clockStart, phase.from) : phase.to - phase.from}
-          </motion.p>
-          <p className="mt-1 text-lg font-bold text-white/60">{withClock ? `do ${clockLabel(clockStart, phase.to)}` : 'minut'}</p>
-          <motion.p
-            key={`title-${active}`}
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            transition={{ duration: 0.4, delay: 0.08 }}
-            className="mt-3 rounded-full px-4 py-1.5 text-sm font-black text-[#0B0B10]"
-            style={{ background: phase.color }}
-          >
-            {phase.title}
-          </motion.p>
-        </div>
+        {mascot ? (
+          <>
+            <div aria-hidden className="pointer-events-none absolute inset-[13%] rounded-full bg-[radial-gradient(circle_at_50%_36%,rgba(255,255,255,0.2),rgba(255,255,255,0.05)_58%,transparent_74%)]" />
+            <div className="pointer-events-none absolute inset-[9%]">
+              <ProgramMascot
+                clip={mascotClipFor(phase.title)}
+                next={mascotClipFor(PHASES[(active + 1) % PHASES.length].title)}
+                index={active}
+                playing={inView}
+                loop={!auto}
+                still={Boolean(reduced)}
+                onEnded={() => {
+                  if (auto) setActive((i) => (i + 1) % PHASES.length);
+                }}
+              />
+            </div>
+          </>
+        ) : (
+          <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center text-center">
+            <motion.p
+              key={`minutes-${active}`}
+              initial={{ opacity: 0, y: 14, scale: 0.9 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              transition={{ duration: 0.45, ease: EASE }}
+              className={`font-black leading-none tracking-tight text-white ${withClock ? 'text-6xl md:text-7xl' : 'text-7xl md:text-8xl'}`}
+              style={{ fontVariantNumeric: 'tabular-nums' }}
+            >
+              {withClock ? clockLabel(clockStart, phase.from) : phase.to - phase.from}
+            </motion.p>
+            <p className="mt-1 text-lg font-bold text-white/60">{withClock ? `do ${clockLabel(clockStart, phase.to)}` : 'minut'}</p>
+            <motion.p
+              key={`title-${active}`}
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              transition={{ duration: 0.4, delay: 0.08 }}
+              className="mt-3 rounded-full px-4 py-1.5 text-sm font-black text-[#0B0B10]"
+              style={{ background: phase.color }}
+            >
+              {phase.title}
+            </motion.p>
+          </div>
+        )}
       </motion.div>
 
       {/* Části programu */}
@@ -186,7 +223,7 @@ export function PhaseDial({ phases, total, clockStart, compact = false }: { phas
                     style={{ background: item.color }}
                     initial={{ width: '0%' }}
                     animate={{ width: '100%' }}
-                    transition={{ duration: AUTO_MS / 1000, ease: 'linear' }}
+                    transition={{ duration: mascot ? mascotDwellSeconds(mascotClipFor(item.title)) : AUTO_MS / 1000, ease: 'linear' }}
                   />
                 ) : null}
                 <motion.span
