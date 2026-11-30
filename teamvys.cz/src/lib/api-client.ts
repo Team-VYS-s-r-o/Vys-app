@@ -707,8 +707,13 @@ export type PublicCoachSummary = {
 };
 
 export async function loadPublicCoaches(): Promise<PublicCoachSummary[]> {
-  const result = await requestJson<{ coaches: PublicCoachSummary[] }>('/api/public/coaches', { method: 'GET', cache: 'no-store' });
-  return result.coaches;
+  // `lite=1`: jen jména a odkaz na fotku. Plná odpověď nese fotky všech trenérů
+  // jako base64 (přes 4 MB) a web z ní ukazuje jen 40px kolečko.
+  const result = await requestJson<{ coaches: PublicCoachSummary[] }>('/api/public/coaches?lite=1', { method: 'GET' });
+  return result.coaches.map((coach) => ({
+    ...coach,
+    photoUrl: coach.photoUrl.startsWith('/api/') ? `${apiUrl}${coach.photoUrl}` : coach.photoUrl,
+  }));
 }
 
 export async function saveAdminProduct(product: AdminProductRow): Promise<{ id: string }> {

@@ -81,7 +81,7 @@ function CreatedProductCard({ product, coaches = [] }: { product: ParentProduct;
               {coaches.map((coach) => (
                 <div key={coach.id} className="flex items-center gap-2 rounded-[16px] bg-brand-paper px-3 py-1.5">
                   {coach.photoUrl && (
-                    <img src={coach.photoUrl} alt={coach.name} className="h-6 w-6 rounded-full object-cover" />
+                    <img src={coach.photoUrl} alt={coach.name} loading="lazy" decoding="async" className="h-6 w-6 rounded-full object-cover" />
                   )}
                   <span className="text-xs font-black text-brand-ink">{coach.name}</span>
                 </div>

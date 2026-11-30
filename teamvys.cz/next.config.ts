@@ -8,6 +8,8 @@ const nextConfig: NextConfig = {
     remotePatterns: [
       // Supabase storage CDN if used for course/camp photos.
       { protocol: 'https', hostname: '*.supabase.co' },
+      // Fotky trenérů servíruje API (`/api/public/coaches/:id/photo`).
+      { protocol: 'https', hostname: 'server-psi-ochre-40.vercel.app', pathname: '/api/public/coaches/**' },
     ],
   },
   async redirects() {

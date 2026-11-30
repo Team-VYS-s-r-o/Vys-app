@@ -2255,6 +2255,33 @@ app.get('/api/parent/products', asyncRoute(async (request, response) => {
   response.json({ products });
 }));
 
+// Veřejné katalogové odpovědi: 30 s na CDN, dalších 5 min smí CDN vrátit starší
+// verzi a na pozadí si ji obnovit.
+const PUBLIC_CATALOG_CACHE = 'public, max-age=0, s-maxage=30, stale-while-revalidate=300';
+
+// Obrázek poslaný jako data: URL nahraje do veřejného úložiště a vrátí odkaz.
+// Cesta je odvozená z obsahu, takže stejná fotka u obou variant permanentky
+// (10 / 15 vstupů) se uloží jen jednou. Jiné hodnoty (odkaz, cesta) vrací beze změny.
+const PRODUCT_IMAGES_BUCKET = 'org-assets';
+async function externalizeInlineImage(value) {
+  if (typeof value !== 'string') return value;
+  const match = /^data:(image\/(jpeg|jpg|png|webp|gif));base64,(.+)$/is.exec(value.trim());
+  if (!match) return value;
+  const buffer = Buffer.from(match[3], 'base64');
+  if (buffer.length === 0) throw httpError('Fotku se nepodařilo přečíst, nahraj ji prosím znovu.', 400);
+  const kind = match[2].toLowerCase();
+  const extension = kind === 'jpeg' ? 'jpg' : kind;
+  const hash = crypto.createHash('sha1').update(buffer).digest('hex').slice(0, 20);
+  const path = `courses/${hash}.${extension}`;
+  const { error } = await supabase.storage.from(PRODUCT_IMAGES_BUCKET).upload(path, buffer, {
+    contentType: `image/${kind === 'jpg' ? 'jpeg' : kind}`,
+    cacheControl: '31536000',
+    upsert: true,
+  });
+  if (error) throw httpError(`Fotku se nepodařilo uložit: ${error.message}`, 500);
+  return supabase.storage.from(PRODUCT_IMAGES_BUCKET).getPublicUrl(path).data.publicUrl;
+}
+
 app.get('/api/public/products', asyncRoute(async (_request, response) => {
   requireServices();
 
@@ -2267,6 +2294,9 @@ app.get('/api/public/products', asyncRoute(async (_request, response) => {
 
   if (error) throw error;
   const products = await applyLiveProductCapacities(data || []);
+  // Seznam stahuje každá stránka webu — CDN ho drží 30 s a mezitím vrací
+  // poslední verzi, takže návštěvník nečeká na funkci ani na databázi.
+  response.set('Cache-Control', PUBLIC_CATALOG_CACHE);
   response.json({ products });
 }));
 
@@ -2710,6 +2740,7 @@ app.get('/api/public/coaches', asyncRoute(async (request, response) => {
       locations: Array.isArray(r.assigned_courses) ? r.assigned_courses : [],
     }));
 
+  if (lite) response.set('Cache-Control', PUBLIC_CATALOG_CACHE);
   response.json({ coaches });
 }));
 
@@ -8330,6 +8361,11 @@ app.post('/api/admin/products', asyncRoute(async (request, response) => {
   // Plný upsert produktu ho nesmí přepsat (stará data ve stavu klienta dřív
   // mazala coach_ids při každé editaci produktu).
   if (existing) delete row.coach_ids;
+
+  // Fotky vložené jako data: URL se nesmí uložit do řádku produktu — veřejný
+  // seznam produktů by pak měl megabajty a brzdil každou stránku webu.
+  if ('hero_image' in row) row.hero_image = await externalizeInlineImage(row.hero_image);
+  if (Array.isArray(row.gallery)) row.gallery = await Promise.all(row.gallery.map(externalizeInlineImage));
 
   const { data, error } = await supabase
     .from('products')

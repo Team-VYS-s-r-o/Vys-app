@@ -3,6 +3,7 @@
 import { AnimatePresence, motion } from 'framer-motion';
 import { trackEvent } from '@/components/analytics';
 import { ArrowLeft, ArrowRight, CalendarDays, CheckCircle2, ChevronDown, ChevronsLeft, ChevronsRight, Clock, CreditCard, MapPin, ScanLine, Search, Users, X , Smile } from 'lucide-react';
+import Image from 'next/image';
 import Link from 'next/link';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 
@@ -698,7 +699,7 @@ export function AdminCreatedCourseDetail({ productId }: { productId: string }) {
               <div className="grid grid-cols-3 gap-3">
                 {rest.slice(0, 6).map((src, idx) => (
                   <div key={`${src}-${idx}`} className="relative aspect-square overflow-hidden rounded-brand bg-white shadow-brand-soft">
-                    <ProductImage src={src} alt="" className="h-full w-full object-cover" />
+                    <ProductImage src={src} alt="" sizes="(max-width: 768px) 50vw, 25vw" className="h-full w-full object-cover" />
                   </div>
                 ))}
               </div>
@@ -1234,15 +1235,23 @@ function CourseInterestForm({ productId, onDone }: { productId: string; onDone?:
   );
 }
 
-function ProductImage({ src, alt, className }: { src: string; alt: string; className: string }) {
+// Fotky z webu (`/courses/…`), ze Supabase úložiště a z API jdou přes optimalizaci
+// Next.js: prohlížeč dostane velikost podle místa na stránce a načítá je až
+// při doscrollování. Cokoli jiného (cizí doména, data: URL) zůstává obyčejné <img>.
+const OPTIMIZABLE_IMAGE = /^(\/(?!\/)|https:\/\/[a-z0-9-]+\.supabase\.co\/|https:\/\/server-psi-ochre-40\.vercel\.app\/)/i;
+
+function ProductImage({ src, alt, className, sizes = '(max-width: 768px) 100vw, 50vw' }: { src: string; alt: string; className: string; sizes?: string }) {
   if (!src) return null;
-  return <img src={src} alt={alt} className={className} />;
+  if (!OPTIMIZABLE_IMAGE.test(src) || /\.svg(\?|$)/i.test(src)) {
+    return <img src={src} alt={alt} className={className} loading="lazy" decoding="async" />;
+  }
+  return <Image src={src} alt={alt} width={1200} height={800} sizes={sizes} className={className} />;
 }
 
 function CoachCompact({ name, photoUrl }: { name: string; photoUrl: string }) {
   return (
     <div className="flex items-center gap-3 rounded-brand bg-brand-paper p-3">
-      <ProductImage src={photoUrl} alt={name} className="h-10 w-10 rounded-brand bg-white object-contain p-1.5" />
+      <ProductImage src={photoUrl} alt={name} sizes="40px" className="h-10 w-10 rounded-brand bg-white object-contain p-1.5" />
       <div className="min-w-0">
         <p className="truncate text-sm font-black text-brand-ink">{name}</p>
         <p className="mt-0.5 text-xs font-bold text-brand-ink-soft">Trenér</p>
