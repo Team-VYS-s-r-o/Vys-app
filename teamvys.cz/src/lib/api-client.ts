@@ -1,6 +1,8 @@
 import { createBrowserSupabaseClient, hasSupabaseBrowserConfig } from '@/lib/supabase/browser';
 
-const apiUrl = process.env.NEXT_PUBLIC_API_URL || 'https://server-psi-ochre-40.vercel.app';
+// `.trim()`: proměnná na Vercelu má na konci zalomení řádku — fetch si s ním poradí,
+// ale složená adresa obrázku pak neprošla kontrolou pro optimalizaci.
+const apiUrl = (process.env.NEXT_PUBLIC_API_URL || 'https://server-psi-ochre-40.vercel.app').trim().replace(/\/+$/, '');
 
 type CheckoutPayload = {
   productId: string;
