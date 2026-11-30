@@ -1,15 +1,19 @@
 'use client';
 
-import { AnimatePresence, motion } from 'framer-motion';
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 /**
- * Kocour uprostřed ciferníku programu: ke každé části workshopu krátké video
- * s průhledným pozadím (rozcvička, salto, merch…). Klip se vybírá podle názvu
- * části, takže funguje i u workshopu založeného v adminu.
+ * Kocour uprostřed ciferníku programu: ke každé části krátké video s průhledným
+ * pozadím (rozcvička, salto, merch…). Klip se vybírá podle názvu části, takže
+ * funguje i u workshopu založeného v adminu.
  *
- * Soubory: `public/workshopy/program/<klip>.mov` (HEVC s alfou pro Safari),
- * `.webm` (VP9 s alfou pro ostatní) a `.webp` (první snímek).
+ * Průhlednost se skládá až v prohlížeči: `public/workshopy/program/<klip>.mp4` je
+ * obyčejné H.264 video 560×1120 — nahoře barva (předmnožená alfou), dole maska —
+ * a WebGL z něj kreslí průhledný obraz na plátno. Videa s vlastní průhledností
+ * (HEVC s alfou pro Safari, VP9 s alfou pro ostatní) se na iPhonu nepřehrála a pak
+ * nebylo vidět nic; H.264 přehraje každý prohlížeč.
+ * `<klip>.webp` je první snímek: je vidět, než video naběhne, a zůstane, když se
+ * video nespustí (režim nízké spotřeby, omezený pohyb, chybějící WebGL).
  */
 
 export type MascotClip = 'hello' | 'warm' | 'show' | 'workshop' | 'challenge' | 'stretch' | 'merch';
@@ -35,41 +39,77 @@ const base = (clip: MascotClip) => `/workshopy/program/${clip}`;
 const DWELL_S: Record<MascotClip, number> = { hello: 4.5, warm: 4.4, show: 4.7, workshop: 4.3, challenge: 5, stretch: 5, merch: 4.8 };
 export const mascotDwellSeconds = (clip: MascotClip) => DWELL_S[clip];
 
-function Sources({ clip }: { clip: MascotClip }) {
-  return (
-    <>
-      {/* Safari bere HEVC s alfou (.mov přes video/quicktime, Chrome a Firefox ho přeskočí). */}
-      <source src={`${base(clip)}.mov`} type="video/quicktime" />
-      <source src={`${base(clip)}.webm`} type="video/webm" />
-    </>
-  );
-}
+const SIZE = 560;
 
-function Clip({ clip, playing, loop, onEnded }: { clip: MascotClip; playing: boolean; loop: boolean; onEnded: () => void }) {
-  const ref = useRef<HTMLVideoElement | null>(null);
+const VERTEX = `
+attribute vec2 p;
+varying vec2 v;
+void main() {
+  v = p * 0.5 + 0.5;
+  gl_Position = vec4(p, 0.0, 1.0);
+}`;
 
-  useEffect(() => {
-    const video = ref.current;
-    if (!video) return;
-    if (playing) video.play().catch(() => undefined);
-    else video.pause();
-    // `loop` v závislostech: kdo část vybere ručně po dohrání klipu, uvidí ho znovu.
-  }, [playing, loop]);
+// Horní polovina videa = barva, dolní = maska. Půl bodu od švu se nečte, ať se poloviny neslévají.
+const FRAGMENT = `
+precision mediump float;
+varying vec2 v;
+uniform sampler2D t;
+void main() {
+  vec2 c = vec2(v.x, max(0.5 + v.y * 0.5, 0.5009));
+  vec2 m = vec2(v.x, min(v.y * 0.5, 0.4991));
+  float a = smoothstep(0.03, 0.97, texture2D(t, m).r);
+  gl_FragColor = vec4(min(texture2D(t, c).rgb, vec3(a)), a);
+}`;
 
-  return (
-    <video
-      ref={ref}
-      muted
-      playsInline
-      preload="auto"
-      loop={loop}
-      poster={`${base(clip)}.webp`}
-      onEnded={onEnded}
-      className="h-full w-full select-none object-contain"
-    >
-      <Sources clip={clip} />
-    </video>
-  );
+/** Připraví plátno; vrátí funkci, která na něj nakreslí aktuální snímek videa, nebo null bez WebGL. */
+function createPainter(canvas: HTMLCanvasElement) {
+  const gl = canvas.getContext('webgl', { alpha: true, premultipliedAlpha: true, antialias: false });
+  if (!gl) return null;
+
+  const compile = (type: number, source: string) => {
+    const shader = gl.createShader(type);
+    if (!shader) return null;
+    gl.shaderSource(shader, source);
+    gl.compileShader(shader);
+    return gl.getShaderParameter(shader, gl.COMPILE_STATUS) ? shader : null;
+  };
+  const vertex = compile(gl.VERTEX_SHADER, VERTEX);
+  const fragment = compile(gl.FRAGMENT_SHADER, FRAGMENT);
+  const program = gl.createProgram();
+  if (!vertex || !fragment || !program) return null;
+  gl.attachShader(program, vertex);
+  gl.attachShader(program, fragment);
+  gl.linkProgram(program);
+  if (!gl.getProgramParameter(program, gl.LINK_STATUS)) return null;
+  gl.useProgram(program);
+
+  gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+  const position = gl.getAttribLocation(program, 'p');
+  gl.enableVertexAttribArray(position);
+  gl.vertexAttribPointer(position, 2, gl.FLOAT, false, 0, 0);
+
+  gl.bindTexture(gl.TEXTURE_2D, gl.createTexture());
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
+  gl.viewport(0, 0, canvas.width, canvas.height);
+  gl.clearColor(0, 0, 0, 0);
+
+  return {
+    paint(video: HTMLVideoElement) {
+      try {
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, video);
+      } catch {
+        return false;
+      }
+      gl.clear(gl.COLOR_BUFFER_BIT);
+      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+      return true;
+    },
+  };
 }
 
 export function ProgramMascot({
@@ -92,44 +132,128 @@ export function ProgramMascot({
   still: boolean;
   onEnded: () => void;
 }) {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  // Je na plátně už snímek AKTUÁLNÍHO klipu? Dokud ne, je vidět jeho první snímek jako obrázek.
+  const [ready, setReady] = useState(false);
+  const loaded = useRef(false);
+  const playingRef = useRef(playing);
+  playingRef.current = playing;
+  const onEndedRef = useRef(onEnded);
+  onEndedRef.current = onEnded;
+
+  // Plátno a kreslení: jedno pro celý ciferník, klipy se jen střídají ve videu.
+  useEffect(() => {
+    if (still) return;
+    const canvas = canvasRef.current;
+    const video = videoRef.current;
+    if (!canvas || !video) return;
+    // Kontext se schválně neuvolňuje: plátno přežívá opakované spuštění efektu a ztracený kontext
+    // by na něm už nic nenakreslil. Když o něj prohlížeč přijde sám (telefon v pozadí), obnoví se.
+    let painter = createPainter(canvas);
+
+    let frame = 0;
+    let lastTime = -1;
+    const tick = () => {
+      frame = requestAnimationFrame(tick);
+      if (!painter || !loaded.current || video.readyState < 2 || video.videoWidth === 0) return;
+      if (video.currentTime === lastTime) return;
+      if (painter.paint(video)) {
+        lastTime = video.currentTime;
+        setReady(true);
+      }
+    };
+    frame = requestAnimationFrame(tick);
+    const repaint = () => {
+      lastTime = -1;
+    };
+    const lost = (event: Event) => {
+      event.preventDefault();
+      painter = null;
+      setReady(false);
+    };
+    const restored = () => {
+      painter = createPainter(canvas);
+      lastTime = -1;
+    };
+    video.addEventListener('loadeddata', repaint);
+    canvas.addEventListener('webglcontextlost', lost);
+    canvas.addEventListener('webglcontextrestored', restored);
+    return () => {
+      cancelAnimationFrame(frame);
+      video.removeEventListener('loadeddata', repaint);
+      canvas.removeEventListener('webglcontextlost', lost);
+      canvas.removeEventListener('webglcontextrestored', restored);
+    };
+  }, [still]);
+
+  // Nová část: do videa nový klip. Na plátně zatím zůstane poslední snímek, přes něj první snímek nového klipu.
+  useEffect(() => {
+    if (still) return;
+    const video = videoRef.current;
+    if (!video) return;
+    loaded.current = false;
+    setReady(false);
+    // iPhone pustí video bez dotyku jen ztlumené a „inline" — React atribut muted do stránky nezapíše.
+    video.muted = true;
+    video.defaultMuted = true;
+    video.setAttribute('muted', '');
+    video.setAttribute('playsinline', '');
+    video.src = `${base(clip)}.mp4`;
+    video.load();
+    if (playingRef.current) video.play().catch(() => undefined);
+  }, [clip, index, still]);
+
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video || still) return;
+    video.loop = loop;
+    if (playing) video.play().catch(() => undefined);
+    else video.pause();
+    // `loop` v závislostech: kdo část vybere ručně po dohrání klipu, uvidí ho znovu.
+  }, [playing, loop, still]);
+
   useEffect(() => {
     if (still || !next || next === clip) return;
     const video = document.createElement('video');
     video.muted = true;
     video.preload = 'auto';
-    for (const [ext, type] of [['mov', 'video/quicktime'], ['webm', 'video/webm']] as const) {
-      const source = document.createElement('source');
-      source.src = `${base(next)}.${ext}`;
-      source.type = type;
-      video.appendChild(source);
-    }
+    video.src = `${base(next)}.mp4`;
     video.load();
     return () => {
       video.removeAttribute('src');
-      video.replaceChildren();
+      video.load();
     };
   }, [next, clip, still]);
 
+  const showCanvas = ready && !still;
+
   return (
     <div aria-hidden className="relative h-full w-full">
-      {/* Každý klip začíná i končí ve stejném postoji na stejném místě, takže stačí krátké prolnutí. */}
-      <AnimatePresence initial={false}>
-        <motion.div
-          key={`${index}-${clip}`}
-          className="absolute inset-0"
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          exit={{ opacity: 0 }}
-          transition={{ duration: 0.22, ease: 'linear' }}
-        >
-          {still ? (
-            // eslint-disable-next-line @next/next/no-img-element
-            <img src={`${base(clip)}.webp`} alt="" className="h-full w-full select-none object-contain" />
-          ) : (
-            <Clip clip={clip} playing={playing} loop={loop} onEnded={onEnded} />
-          )}
-        </motion.div>
-      </AnimatePresence>
+      {/* eslint-disable-next-line @next/next/no-img-element */}
+      <img
+        src={`${base(clip)}.webp`}
+        alt=""
+        className="absolute inset-0 h-full w-full select-none object-contain"
+        style={{ opacity: showCanvas ? 0 : 1 }}
+      />
+      {still ? null : (
+        <>
+          <canvas ref={canvasRef} width={SIZE} height={SIZE} className="absolute inset-0 h-full w-full" style={{ opacity: showCanvas ? 1 : 0 }} />
+          {/* Video je jen zdroj snímků pro plátno — samo vidět není (obsahuje barvu a masku pod sebou). */}
+          <video
+            ref={videoRef}
+            muted
+            playsInline
+            preload="auto"
+            onLoadedData={() => {
+              loaded.current = true;
+            }}
+            onEnded={() => onEndedRef.current()}
+            className="pointer-events-none absolute left-0 top-0 h-px w-px opacity-0"
+          />
+        </>
+      )}
     </div>
   );
 }
