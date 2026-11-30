@@ -1,8 +1,8 @@
 'use client';
 
-import { motion, useInView, useReducedMotion } from 'framer-motion';
+import { motion } from 'framer-motion';
 import { Play } from 'lucide-react';
-import { useEffect, useRef, type ReactNode } from 'react';
+import type { ReactNode } from 'react';
 
 import { SceneRows } from '@/components/scene-rows';
 
@@ -185,62 +185,6 @@ export function WorkshopSteps() {
     <section className="section-shell pb-20 md:pb-32">
       <h2 className="max-w-4xl text-balance text-3xl font-black leading-[1.02] tracking-tight text-white md:text-6xl">Jeden den, jeden trik navíc</h2>
       <SceneRows items={STEPS} />
-    </section>
-  );
-}
-
-/* ---------- krátké video: jak workshop vypadá ---------- */
-
-/**
- * Dvacetivteřinové video s kocourem (bez zvuku — skladba ve verzi pro sítě je
- * komerční). Načte a pustí se, až když je vidět; mimo obrazovku stojí.
- */
-export function WorkshopFilm() {
-  const frame = useRef<HTMLDivElement>(null);
-  const video = useRef<HTMLVideoElement>(null);
-  const inView = useInView(frame, { amount: 0.35 });
-  const reduced = useReducedMotion();
-
-  useEffect(() => {
-    const element = video.current;
-    if (!element || reduced) return;
-    if (inView) void element.play().catch(() => {});
-    else element.pause();
-  }, [inView, reduced]);
-
-  return (
-    <section className="section-shell pb-20 md:pb-28">
-      <div className="grid items-center gap-10 md:grid-cols-[1fr_auto] md:gap-16">
-        <div>
-          <h2 className="max-w-2xl text-balance text-3xl font-black leading-[1.02] tracking-tight text-white md:text-6xl">Workshop za dvacet vteřin</h2>
-          <p className="mt-4 max-w-xl text-base font-medium leading-7 text-white/70 md:text-lg md:text-white/65">
-            Vstupenka v telefonu, rozcvička, nový trik, body do žebříčku a merch.
-          </p>
-        </div>
-        <motion.div
-          ref={frame}
-          initial={{ opacity: 0, y: 36, scale: 0.96 }}
-          whileInView={{ opacity: 1, y: 0, scale: 1 }}
-          viewport={{ once: true, margin: '-60px' }}
-          transition={{ duration: 0.8, ease: EASE }}
-          className="relative mx-auto w-[min(76vw,320px)] md:mx-0 md:w-[340px]"
-        >
-          <div className="relative aspect-[9/16] overflow-hidden rounded-[34px] border border-white/12 bg-black shadow-[0_40px_90px_-40px_rgba(139,29,255,0.75)]">
-            <video
-              ref={video}
-              className="h-full w-full object-cover"
-              src="/workshopy/workshop-film.mp4"
-              poster="/workshopy/workshop-film.webp"
-              muted
-              loop
-              playsInline
-              preload="none"
-              controls={Boolean(reduced)}
-              aria-label="Krátké video: jak vypadá workshop s youtuberem"
-            />
-          </div>
-        </motion.div>
-      </div>
     </section>
   );
 }

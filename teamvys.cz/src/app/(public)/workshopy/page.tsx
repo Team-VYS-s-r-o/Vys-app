@@ -3,7 +3,7 @@ import type { Metadata } from 'next';
 import { PageHero } from '@/components/page-hero';
 import { SubpageCta } from '@/components/subpage-cta';
 import { WorkshopShowcase } from '@/components/workshop-feature';
-import { WorkshopFilm, WorkshopSteps } from '@/components/workshop-sections';
+import { WorkshopSteps } from '@/components/workshop-sections';
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || 'https://server-psi-ochre-40.vercel.app';
 
@@ -68,9 +68,6 @@ export default function WorkshopsPage() {
 
       {/* Jak workshop funguje — tři kroky s animovanou scénou. */}
       <WorkshopSteps />
-
-      {/* Krátké video s kocourem — celý workshop za dvacet vteřin. */}
-      <WorkshopFilm />
 
       <SubpageCta
         title="Jeden workshop s youtuberem, viditelný posun."
