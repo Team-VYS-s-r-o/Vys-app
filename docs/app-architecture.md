@@ -291,6 +291,9 @@ kartičky. `teamvys_update_nfc_settings()` / `teamvys_update_org_name()` — zá
    `products.gym_contact` je kvůli tomu veřejně čitelný — legacy.
 4. **`organizations` nemá UPDATE policy** → zápis jen přes SECURITY DEFINER RPC.
 5. **Trenéři nesmí přímo UPDATE `participants`** → přes `teamvys_set_nfc_card_status`.
+   Profilová fotka dítěte: `participants.avatar_path` = cesta v soukromém úložišti `participant-docs`
+   (`<id rodiče>/<id dítěte>/avatar-<čas>.jpg`); zapisuje ji rodič z appky (`components/parent/child-avatar.tsx`),
+   zobrazuje se přes podepsaný odkaz. Samotný obrázek do DB nikdy.
 6. **`parent_notifications`** vyžaduje `org_id` a idempotenci řeší deterministické `id`
    + upsert s `ignoreDuplicates`.
 7. **NFC větev ve Stripe webhooku musí zůstat před generickou.**
