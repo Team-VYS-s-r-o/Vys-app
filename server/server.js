@@ -3558,6 +3558,126 @@ app.get('/api/staff/free-lessons', asyncRoute(async (request, response) => {
   response.json({ freeLessons });
 }));
 
+// ── Přihlášení přes Google / Apple: ochrana před druhým, prázdným účtem ─────
+// Rodič se zaregistruje e-mailem a příště klepne na „Přihlásit přes Google".
+// Google účet má jiný e-mail → vznikne nový prázdný účet a dítě v něm není
+// (case Mandys a Veselá 10/2026, Bláha 1. 12. 2026). Appka se proto po návratu
+// z Googlu/Applu zeptá sem, jestli na stejné jméno už účet neexistuje.
+
+// Přihlášený uživatel i BEZ profilu (nově vzniklý OAuth účet profil ještě nemá).
+async function requireAuthUser(request) {
+  requireServices();
+  const token = bearerTokenFromRequest(request);
+  if (!token) throw httpError('Přihlášení je vyžadováno.', 401);
+  const { data, error } = await supabase.auth.getUser(token);
+  if (error || !data?.user) throw httpError('Přihlášení vypršelo nebo není platné.', 401);
+  return data.user;
+}
+
+// m•••l@seznam.cz — dost na to, aby člověk svůj účet poznal, málo na zneužití.
+function maskEmailForHint(email) {
+  const match = /^([^@]+)@(.+)$/.exec(String(email || '').trim());
+  if (!match) return null;
+  const local = match[1];
+  if (local.length <= 2) return `${local[0]}•••@${match[2]}`;
+  return `${local[0]}•••${local[local.length - 1]}@${match[2]}`;
+}
+
+function personNameKey(value) {
+  // Pořadí slov nehraje roli („Bláha Michal" = „Michal Blaha").
+  return normalizePersonNamePart(value).split(' ').filter(Boolean).sort().join(' ');
+}
+
+function authUserLoginMethods(user) {
+  const providers = new Set();
+  for (const identity of user?.identities || []) if (identity?.provider) providers.add(identity.provider);
+  for (const provider of user?.app_metadata?.providers || []) providers.add(provider);
+  if (user?.app_metadata?.provider) providers.add(user.app_metadata.provider);
+  return Array.from(providers).filter((provider) => ['email', 'google', 'apple', 'phone'].includes(provider));
+}
+
+app.post('/api/account/oauth-precheck', asyncRoute(async (request, response) => {
+  const user = await requireAuthUser(request);
+
+  const { data: ownProfile, error: ownError } = await supabase
+    .from('app_profiles')
+    .select('id,role')
+    .eq('id', user.id)
+    .maybeSingle();
+  if (ownError) throw ownError;
+
+  const meta = user.user_metadata || {};
+  const fullName = String(meta.full_name || meta.name || '').trim();
+  const nameKey = personNameKey(fullName);
+  // Propojení účtu s Googlem/Applem funguje jen se zapnutým ručním propojováním
+  // identit v Supabase Auth — appka nabídku ukáže jen tehdy, když je to povolené.
+  const linkingEnabled = process.env.ACCOUNT_LINKING_ENABLED === '1';
+
+  // Jedno slovo (jen křestní jméno) nebo prázdné jméno nic neříká — bez nápovědy.
+  if (ownProfile || nameKey.split(' ').length < 2) {
+    response.json({ hasProfile: Boolean(ownProfile), matches: [], linkingEnabled });
+    return;
+  }
+
+  const firstToken = normalizePersonNamePart(fullName).split(' ')[0];
+  const { data: candidates, error: candidatesError } = await supabase
+    .from('app_profiles')
+    .select('id,name,email,role')
+    .neq('id', user.id)
+    .limit(10000);
+  if (candidatesError) throw candidatesError;
+
+  const sameName = (candidates || [])
+    .filter((profile) => firstToken && personNameKey(profile.name) === nameKey)
+    .slice(0, 3);
+
+  const matches = [];
+  for (const profile of sameName) {
+    let methods = [];
+    let email = profile.email;
+    try {
+      const { data } = await supabase.auth.admin.getUserById(profile.id);
+      methods = authUserLoginMethods(data?.user);
+      email = data?.user?.email || email;
+    } catch {
+      methods = [];
+    }
+    // Skrytá adresa Applu (…@privaterelay.appleid.com) člověku nic neřekne.
+    const hiddenEmail = /@privaterelay\.appleid\.com$/i.test(String(email || ''));
+    matches.push({
+      maskedEmail: hiddenEmail ? null : maskEmailForHint(email),
+      methods: methods.length > 0 ? methods : ['email'],
+      role: profile.role,
+    });
+  }
+
+  response.json({ hasProfile: false, matches, linkingEnabled });
+}));
+
+// Zahodí PRÁZDNÝ účet, ze kterého se člověk vrací ke svému původnímu. Smaže
+// jen účet bez profilu a bez jakýchkoli dat — jinak 409 a nic se neděje.
+app.post('/api/account/discard-empty', asyncRoute(async (request, response) => {
+  const user = await requireAuthUser(request);
+  const id = user.id;
+
+  const checks = await Promise.all([
+    supabase.from('app_profiles').select('id', { count: 'exact', head: true }).eq('id', id),
+    supabase.from('participants').select('id', { count: 'exact', head: true }).or(`id.eq.${id},parent_profile_id.eq.${id}`),
+    supabase.from('parent_purchases').select('id', { count: 'exact', head: true }).eq('parent_profile_id', id),
+    supabase.from('coach_profiles').select('id', { count: 'exact', head: true }).eq('id', id),
+    supabase.from('coordinator_profiles').select('id', { count: 'exact', head: true }).eq('id', id),
+    supabase.from('organization_members').select('profile_id', { count: 'exact', head: true }).eq('profile_id', id),
+  ]);
+  for (const check of checks) if (check.error) throw check.error;
+  if (checks.some((check) => (check.count || 0) > 0)) {
+    throw httpError('Tenhle účet není prázdný, nemažu ho.', 409);
+  }
+
+  const { error } = await supabase.auth.admin.deleteUser(id);
+  if (error) throw error;
+  response.json({ deleted: true });
+}));
+
 // ─── Záchranná brzda: účet účastníka patří ve skutečnosti rodiči ────────────
 // Při registraci si rodiče občas vyberou roli „Účastník" a vyplní jméno dítěte.
 // Takový účet nesmí nakupovat (requirePurchaser), takže rodič nemůže koupit
