@@ -206,6 +206,13 @@ na Express.
 UI vzory: `Panel`, `SectionTitle`, `FinanceCollapse`, `EmptyState`;
 styl `rounded-[14px] bg-brand-purple … font-black`.
 
+**Okna detailu (`DetailModal`):** detail dítěte (`ParticipantDetailModal`) i docházka kroužku (`ActivityDetailModal`)
+jsou okna nad aktuální sekcí — `openParticipantDetail` sekci nemění (do 4. 12. 2026 přepínal na Účastníky).
+Dítě otevřené z docházky kroužku se položí nad ni; Escape zavírá jen horní okno (zásobník `openDetailModals`),
+okna mají `z-[1150]`, aby byla nad panelem města na mapě Přehledu (`z-[1100]`). Panel města má tlačítko
+**Docházka** (`openCourseAttendance(productId)` → stejný řádek jako karta kroužku v sekci Docházka;
+dva kroužky ve městě = dvě tlačítka s dnem a časem).
+
 **`src/components/legal/legal-layout.tsx`** drží `LEGAL_ENTITY` (Team VYS s.r.o., IČO 30059496,
 Ruprechtov 198, oddíl C vložka 154077, účet 3730284010/3030) a **`LEGAL_VERSION = '2026-10-06'`**.
 Admin dashboard podle ní počítá, kdo ještě neodsouhlasil nové podmínky.
@@ -242,6 +249,13 @@ Obejde se přes `EXPO_PUBLIC_DEV_BYPASS_AUTH` a `EXPO_PUBLIC_DEV_BYPASS_ROLE_GUA
 `lib/nfc.ts` (Web NFC fallback pro Chrome na Androidu). Hlavní vstup je
 `app/(coach)/attendance.tsx` — trenér pípne čip, ten se mapuje na dítě a zapíše docházku.
 iOS potřebuje TAG session, protože NDEF-only session nevidí prázdné čipy.
+
+**Živá docházka trenéra (od 4. 12. 2026, build 1.0.12 — iOS 45 / Android 39):** `hooks/use-coach-operations.ts`
+drží docházku dětí v modulové cache; nově ji dorovnává (`refreshChildAttendance`) přes Realtime odběr
+`child_attendance_records` (kanál `coach-child-attendance`), při návratu appky do popředí (`AppState`) a při
+otevření záložky Docházka (`useFocusEffect`). Dřív se docházka načetla jen jednou při startu → trenér neviděl
+děti načtené kolegou (ani sebou z jiného zařízení), dokud appku nezabil. Záznamy se slučují podle jmen dětí,
+takže čerstvé lokální načtení se nepřepíše starší verzí ze serveru.
 
 **Tutoriál:** `SpotlightTour`, klíče `vys.tour.<role>.v2` v AsyncStorage. Reset = smazat je.
 
@@ -317,6 +331,13 @@ kartičky. `teamvys_update_nfc_settings()` / `teamvys_update_org_name()` — zá
     `method` `'NFC'` / `'Ručně'` a appka řádky kreslí jako trénink (text nezobrazuje). Zprávu rodiči posílej
     do zvonečku: `parent_broadcasts` + `parent_broadcast_recipients` (serverový helper `deliverParentInboxMessage`).
     NFC upozornění kvůli tomu do 4. 12. 2026 nikdy neodešla (viz `docs/nfc-karticka-zaloha.md`).
+14. **Supabase Realtime posílá jen tabulky v publikaci `supabase_realtime`.** Do 4. 12. 2026 byla
+    publikace **prázdná** → žádné `postgres_changes` v appce nikdy nepřišly (odběry na `participants`,
+    `coach_manual_trick_awards`, `parent_notifications` dodnes nic nedostávají). Teď v ní je jen
+    `child_attendance_records` (migrace `20261204180000_realtime_child_attendance.sql`) — trenéři díky tomu
+    vidí děti načtené kolegou hned. Novou tabulku pro živé změny je nutné do publikace přidat
+    (`alter publication supabase_realtime add table public.<tabulka>`); RLS platí i pro doručení.
+    Kontrola: `select tablename from pg_publication_tables where pubname='supabase_realtime';`
 
 ---
 
