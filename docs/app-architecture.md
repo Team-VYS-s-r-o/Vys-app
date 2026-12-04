@@ -313,6 +313,10 @@ kartičky. `teamvys_update_nfc_settings()` / `teamvys_update_org_name()` — zá
 12. **Výplata trenéra se nepočítá podle `created_at`.** Patří do ní nevyplacené záznamy docházky
     (`paid_period_key is null`) podle **měsíce tréninku**; po odeslání převodu server záznamy označí.
     Výběr podle data zápisu platil zpětné zápisy dvakrát nebo vůbec. Viz sekce *Výplaty trenérů* na konci.
+13. **`parent_notifications` je feed docházky, ne schránka zpráv.** Check constraint povoluje jen
+    `method` `'NFC'` / `'Ručně'` a appka řádky kreslí jako trénink (text nezobrazuje). Zprávu rodiči posílej
+    do zvonečku: `parent_broadcasts` + `parent_broadcast_recipients` (serverový helper `deliverParentInboxMessage`).
+    NFC upozornění kvůli tomu do 4. 12. 2026 nikdy neodešla (viz `docs/nfc-karticka-zaloha.md`).
 
 ---
 
