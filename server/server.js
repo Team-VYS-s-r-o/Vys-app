@@ -1536,6 +1536,12 @@ async function nfcCardStateForParticipant(participantId, { notify = true } = {})
 
 const NFC_AUTO_MESSAGE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 
+// Podpis zpráv rodičům: „Team VYS s.r.o." → „Team VYS" (právní forma do zprávy nepatří).
+function orgSignatureName(name) {
+  const cleaned = String(name || '').replace(/,?\s+(spol\.\s*s\s*r\.\s*o\.|s\.\s*r\.\s*o\.|z\.\s*s\.|z\.\s*ú\.|a\.\s*s\.|o\.\s*p\.\s*s\.)\s*$/i, '').trim();
+  return cleaned || 'Team VYS';
+}
+
 // Zpráva jednomu rodiči do zvonečku v aplikaci (stejné tabulky jako hromadné
 // zprávy z adminu, takže je vidět i v historii Zpráv). Vrací id broadcastu.
 async function deliverParentInboxMessage({ orgId, parentProfileId, senderId = null, senderName, title, body }) {
@@ -1602,7 +1608,7 @@ async function sendNfcAutoMessage(participant, org, kind, countdownStartedAt, ti
       const broadcastId = await deliverParentInboxMessage({
         orgId,
         parentProfileId: participant.parent_profile_id,
-        senderName: org?.name || 'Team VYS',
+        senderName: orgSignatureName(org?.name),
         title,
         body,
       });
@@ -4930,7 +4936,7 @@ function nfcFeeReminderTexts(state) {
   const participant = state.participant;
   const firstName = String(participant.first_name || '').trim() || 'Dítě';
   const fullName = `${participant.first_name || ''} ${participant.last_name || ''}`.trim() || firstName;
-  const orgName = state.org?.name || 'Team VYS';
+  const orgName = orgSignatureName(state.org?.name);
   const fee = state.fee;
   const dueText = state.countdown?.dueAt
     ? new Date(state.countdown.dueAt).toLocaleDateString('cs-CZ', { timeZone: 'Europe/Prague' })
@@ -4965,7 +4971,7 @@ async function nfcFeeReminderForParticipant({ participantId, orgId, profile, dry
   if (!parentProfileId) return { ...base, status: 'skipped', reason: 'Dítě nemá propojený rodičovský účet.' };
 
   const texts = nfcFeeReminderTexts(state);
-  const orgName = state.org?.name || 'Team VYS';
+  const orgName = orgSignatureName(state.org?.name);
   const smsText = smsPlainText(`${orgName}: ${texts.smsBody}`).slice(0, 318);
   const phone = (await resolveParentSmsNumbers([parentProfileId])).get(parentProfileId) || null;
 
