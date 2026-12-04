@@ -2185,39 +2185,77 @@ app.get('/api/leaderboard/coach-attendance', asyncRoute(async (request, response
   response.json({ period, ...board });
 }));
 
-async function calculateTrainerPayoutAmount(coachId, periodStart, periodEnd) {
-  const [attendanceResult, adjustmentsResult, payoutResult] = await Promise.all([
+// Měsíc tréninku („YYYY-MM") z date_text („13. 11. 2026", i s úzkými mezerami
+// z iPhonu); bez data v textu rozhoduje created_at.
+function trainingMonthKey(dateText, createdAt) {
+  const match = String(dateText || '').replace(/[\s  ]+/g, ' ').match(/(\d{1,2})\.\s*(\d{1,2})\.\s*(\d{4})/);
+  if (match) return `${match[3]}-${match[2].padStart(2, '0')}`;
+  return createdAt ? String(createdAt).slice(0, 7) : null;
+}
+
+// Co se trenérovi pošle za měsíc `periodKey` (4. 12. 2026). Každý záznam docházky
+// si po výplatě pamatuje měsíc, ve kterém odešel (`paid_period_key`), takže:
+//  • počítá se měsíc TRÉNINKU (date_text), ne den zápisu — stejně jako v adminu;
+//  • záznam dopsaný zpětně do už vyplaceného měsíce odejde jako doplatek s nejbližší výplatou;
+//  • nic se nezaplatí dvakrát (dřív se bralo created_at v měsíci → zpětný zápis
+//    z října zapsaný v listopadu by se zaplatil znovu, případ Karolína).
+// Schválené bonusy (coach_payouts.approved_bonuses) jsou celoživotní součet — k výplatě
+// jde jen to, co ještě neodešlo v dřívějších výplatách (`bonus_amount`). Dřív se celý
+// součet přičítal ke KAŽDÉ měsíční výplatě znovu.
+async function calculateTrainerPayout(coachId, periodKey, periodStart, periodEnd) {
+  const [attendanceResult, adjustmentsResult, payoutResult, transfersResult] = await Promise.all([
     supabase
       .from('coach_attendance_records')
-      .select('amount,created_at')
+      .select('id,amount,date_text,created_at')
       .eq('coach_id', coachId)
-      .gte('created_at', `${periodStart}T00:00:00.000Z`)
-      .lte('created_at', `${periodEnd}T23:59:59.999Z`),
+      .is('paid_period_key', null),
     supabase
       .from('admin_attendance_adjustments')
-      .select('amount,created_at')
+      .select('id,amount,date_text,created_at')
       .eq('coach_id', coachId)
-      .gte('created_at', `${periodStart}T00:00:00.000Z`)
-      .lte('created_at', `${periodEnd}T23:59:59.999Z`),
+      .is('paid_period_key', null),
     supabase
       .from('coach_payouts')
       .select('approved_bonuses')
       .eq('coach_id', coachId)
       .limit(1)
       .maybeSingle(),
+    supabase
+      .from('admin_coach_payout_transfers')
+      .select('period_key,bonus_amount')
+      .eq('coach_id', coachId)
+      .in('status', ['paid', 'pending']),
   ]);
 
   if (attendanceResult.error) throw attendanceResult.error;
   if (adjustmentsResult.error) throw adjustmentsResult.error;
   if (payoutResult.error) throw payoutResult.error;
+  if (transfersResult.error) throw transfersResult.error;
 
-  const attendanceAmount = (attendanceResult.data || []).reduce((sum, record) => sum + Number(record.amount || 0), 0);
-  const adjustmentAmount = (adjustmentsResult.data || []).reduce((sum, record) => sum + Number(record.amount || 0), 0);
+  const paidMonths = new Set((transfersResult.data || []).map((row) => row.period_key));
+  const belongsToPayout = (row) => {
+    const month = trainingMonthKey(row.date_text, row.created_at);
+    if (!month) return false;
+    return month === periodKey || (month < periodKey && paidMonths.has(month));
+  };
+  const attendance = (attendanceResult.data || []).filter(belongsToPayout);
+  const adjustments = (adjustmentsResult.data || []).filter(belongsToPayout);
+
+  const attendanceAmount = attendance.reduce((sum, record) => sum + Number(record.amount || 0), 0);
+  const adjustmentAmount = adjustments.reduce((sum, record) => sum + Number(record.amount || 0), 0);
   const approvedBonuses = Number(payoutResult.data?.approved_bonuses || 0);
+  const paidBonuses = (transfersResult.data || []).reduce((sum, row) => sum + Number(row.bonus_amount || 0), 0);
+  const bonusAmount = Math.max(0, approvedBonuses - paidBonuses);
   // Bonus za nejvíc načtených dětí v období — přičte se automaticky, admin nic neklikne.
   const leaderboardBonus = await attendanceLeaderboardBonusForCoach(coachId, periodStart, periodEnd);
 
-  return Math.round(attendanceAmount + adjustmentAmount + approvedBonuses + leaderboardBonus);
+  return {
+    amount: Math.round(attendanceAmount + adjustmentAmount + bonusAmount + leaderboardBonus),
+    attendanceIds: attendance.map((record) => record.id),
+    adjustmentIds: adjustments.map((record) => record.id),
+    bonusAmount,
+    leaderboardBonus,
+  };
 }
 
 app.get('/health', (_request, response) => {
@@ -8061,12 +8099,21 @@ app.post('/api/admin/trainer-payouts', asyncRoute(async (request, response) => {
   const periodStart = requiredString(request.body.periodStart, 'periodStart');
   const periodEnd = requiredString(request.body.periodEnd, 'periodEnd');
   const stripeAccountId = requiredString(request.body.stripeAccountId, 'stripeAccountId');
+  if (!/^\d{4}-\d{2}$/.test(periodKey) || !periodStart.startsWith(periodKey)) throw httpError('Neplatné období výplaty.', 400);
   const requestedAmount = Math.round(Number(request.body.amount || 0));
-  const calculatedAmount = await calculateTrainerPayoutAmount(coachId, periodStart, periodEnd);
-  const amount = calculatedAmount > 0 ? calculatedAmount : requestedAmount;
+  // Částku určuje VÝHRADNĚ server z nevyplacené docházky. Dřív se při nule bral
+  // požadavek z adminu — tak se zpětný zápis zaplatil jednou „ručně" a podruhé
+  // v dalším měsíci.
+  const payout = await calculateTrainerPayout(coachId, periodKey, periodStart, periodEnd);
+  const calculatedAmount = payout.amount;
+  const amount = calculatedAmount;
   const availableFrom = nextMonthFirstIso(periodEnd);
 
-  if (!Number.isFinite(amount) || amount <= 0) throw new Error('Payout amount must be greater than 0.');
+  if (!Number.isFinite(amount) || amount <= 0) {
+    throw httpError(requestedAmount > 0
+      ? `Za ${periodKey} už není co vyplácet — docházka z toho měsíce je vyplacená. Obnov stránku.`
+      : `Za ${periodKey} není co vyplácet.`, 400);
+  }
   if (todayIsoDate() < availableFrom) throw new Error(`Výplatu za ${periodKey} lze poslat nejdříve ${availableFrom}.`);
 
   // Resolve the organization of the admin and of the coach so payouts stay
@@ -8118,7 +8165,7 @@ app.post('/api/admin/trainer-payouts', asyncRoute(async (request, response) => {
     currency: 'czk',
     destination: stripeAccountId,
     description: `Výplata ${coachName} ${periodKey}`,
-    metadata: { coach_id: coachId, coach_name: coachName, period_key: periodKey, period_start: periodStart, period_end: periodEnd, calculated_amount: String(calculatedAmount), gross_amount: String(amount), tax_withheld: String(taxWithheld), org_id: coachOrgId },
+    metadata: { coach_id: coachId, coach_name: coachName, period_key: periodKey, period_start: periodStart, period_end: periodEnd, calculated_amount: String(calculatedAmount), gross_amount: String(amount), tax_withheld: String(taxWithheld), bonus_amount: String(payout.bonusAmount), leaderboard_bonus: String(payout.leaderboardBonus), attendance_records: String(payout.attendanceIds.length), org_id: coachOrgId },
   };
 
   const transfer = await payoutStripe.transfers.create(transferParams);
@@ -8133,6 +8180,7 @@ app.post('/api/admin/trainer-payouts', asyncRoute(async (request, response) => {
     amount: netAmount,
     gross_amount: amount,
     tax_withheld: taxWithheld,
+    bonus_amount: payout.bonusAmount,
     currency: 'czk',
     status: 'paid',
     mode: 'connect_transfer',
@@ -8151,7 +8199,26 @@ app.post('/api/admin/trainer-payouts', asyncRoute(async (request, response) => {
     .single();
 
   if (error) throw error;
-  response.status(201).json({ transfer: data });
+
+  // Zaplacené záznamy označit měsícem výplaty — příští výplata je už nezapočte.
+  const markFailures = [];
+  for (const [table, ids] of [['coach_attendance_records', payout.attendanceIds], ['admin_attendance_adjustments', payout.adjustmentIds]]) {
+    if (ids.length === 0) continue;
+    const { error: markError } = await supabase
+      .from(table)
+      .update({ paid_period_key: periodKey })
+      .in('id', ids)
+      .is('paid_period_key', null);
+    if (markError) {
+      console.error(`[trainer-payout] ${coachId} ${periodKey}: nepodařilo se označit ${table}`, markError);
+      markFailures.push(table);
+    }
+  }
+
+  response.status(201).json({
+    transfer: data,
+    ...(markFailures.length > 0 ? { warning: 'Výplata odešla, ale docházku se nepodařilo označit jako vyplacenou — napiš do chatu Technika, ať se nezaplatí podruhé.' } : {}),
+  });
 }));
 
 app.post('/api/admin/invoices/upload-url', asyncRoute(async (request, response) => {
