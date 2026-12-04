@@ -1456,7 +1456,7 @@ async function participantHasActiveCoursePass(participantId) {
 // The countdown anchor is written the first time the server sees "card issued
 // and no active pass" and cleared again when a new active pass shows up, so a
 // new purchase automatically resets the countdown.
-async function nfcCardStateForParticipant(participantId) {
+async function nfcCardStateForParticipant(participantId, { notify = true } = {}) {
   const { data: participant, error } = await supabase
     .from('participants')
     .select('id,org_id,first_name,last_name,parent_profile_id,nfc_card_status,nfc_card_issued_at,nfc_card_returned_at,nfc_fee_paid_at,nfc_return_countdown_started_at')
@@ -1503,16 +1503,25 @@ async function nfcCardStateForParticipant(participantId) {
         overdue: msLeft <= 0,
       };
 
-      const dueDateText = new Date(dueMs).toLocaleDateString('cs-CZ');
-      await upsertNfcNotification(
-        participant, org, 'countdown', countdownStartedAt,
-        `Permanentka skončila. Vraťte NFC kartičku trenérovi na tréninku do ${dueDateText}, nebo kupte novou permanentku. Jinak se platí poplatek ${fee} Kč.`,
-      );
-      if (countdown.overdue) {
-        await upsertNfcNotification(
-          participant, org, 'overdue', countdownStartedAt,
-          `Lhůta na vrácení NFC kartičky vypršela. V aplikaci v sekci Děti prosím zaplaťte poplatek ${fee} Kč kartou.`,
-        );
+      if (notify) {
+        const dueDateText = new Date(dueMs).toLocaleDateString('cs-CZ', { timeZone: 'Europe/Prague' });
+        const firstName = String(participant.first_name || '').trim() || 'Dítě';
+        // Jen čerstvé události (do 7 dní) — staré cykly z doby, kdy zprávy kvůli
+        // chybě vůbec neodcházely, rodičům dodatečně nesypeme.
+        if (Date.now() - startedMs <= NFC_AUTO_MESSAGE_MAX_AGE_MS) {
+          await sendNfcAutoMessage(
+            participant, org, 'auto-countdown', countdownStartedAt,
+            `Permanentka skončila – ${firstName}`,
+            `Vraťte prosím NFC kartičku trenérovi na tréninku do ${dueDateText}, nebo kupte novou permanentku. Jinak se platí poplatek ${fee} Kč.`,
+          );
+        }
+        if (countdown.overdue && Date.now() - dueMs <= NFC_AUTO_MESSAGE_MAX_AGE_MS) {
+          await sendNfcAutoMessage(
+            participant, org, 'auto-overdue', countdownStartedAt,
+            `Nevrácená NFC kartička – ${firstName}`,
+            `Lhůta na vrácení kartičky vypršela ${dueDateText}. Vraťte ji prosím trenérovi na nejbližším tréninku, nebo v aplikaci v sekci Děti zaplaťte poplatek ${fee} Kč kartou.`,
+          );
+        }
       }
     }
   }
@@ -1525,30 +1534,86 @@ async function nfcCardStateForParticipant(participantId) {
   return { participant, org, enabled, deadlineDays, fee, countdown, canPayFee, status: participant.nfc_card_status };
 }
 
-// In-app notification for the parent about the card return countdown / fee.
-// Deterministic id per countdown cycle → idempotent (ignoreDuplicates).
-async function upsertNfcNotification(participant, org, kind, countdownStartedAt, text) {
-  const participantName = `${participant.first_name || ''} ${participant.last_name || ''}`.trim() || 'Dítě';
-  const now = new Date();
-  const createdAtText = `${now.toLocaleDateString('cs-CZ')} ${now.toLocaleTimeString('cs-CZ', { hour: '2-digit', minute: '2-digit' })}`;
+const NFC_AUTO_MESSAGE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+
+// Zpráva jednomu rodiči do zvonečku v aplikaci (stejné tabulky jako hromadné
+// zprávy z adminu, takže je vidět i v historii Zpráv). Vrací id broadcastu.
+async function deliverParentInboxMessage({ orgId, parentProfileId, senderId = null, senderName, title, body }) {
+  const nowIso = new Date().toISOString();
+  const { data: broadcast, error } = await supabase
+    .from('parent_broadcasts')
+    .insert({
+      org_id: orgId,
+      sender_id: senderId,
+      sender_name: senderName,
+      title,
+      body,
+      audience: 'selected',
+      recipient_count: 1,
+      created_at: nowIso,
+    })
+    .select('id')
+    .single();
+  if (error) throw error;
+
+  const { error: recipientError } = await supabase.from('parent_broadcast_recipients').insert({
+    broadcast_id: broadcast.id,
+    org_id: orgId,
+    parent_profile_id: parentProfileId,
+    title,
+    body,
+    sender_name: senderName,
+    created_at: nowIso,
+  });
+  if (recipientError) {
+    await supabase.from('parent_broadcasts').delete().eq('id', broadcast.id);
+    throw recipientError;
+  }
+  return broadcast.id;
+}
+
+// Automatická zpráva rodiči o kartičce (začátek odpočtu / vypršení lhůty) do
+// zvonečku v aplikaci. Záznam v nfc_fee_reminders má deterministické id na cyklus
+// odpočtu a zakládá se PŘED odesláním → každá zpráva odejde jen jednou; když
+// odeslání selže, záznam se smaže a zkusí se to při dalším otevření appky.
+// Push ne: sem server jde jen ve chvíli, kdy má rodič appku otevřenou.
+// (Do 4. 12. 2026 se to zapisovalo do parent_notifications s method 'NFC kartička',
+// které check constraint odmítal — rodičům nepřišla ani jedna zpráva.)
+async function sendNfcAutoMessage(participant, org, kind, countdownStartedAt, title, body) {
+  if (!participant.parent_profile_id) return;
+  const orgId = participant.org_id || VYS_ORG_ID;
   const cycleKey = String(countdownStartedAt || '').slice(0, 10) || 'cycle';
+  const id = `${kind}-${participant.id}-${cycleKey}`;
+  try {
+    const { data: claimed, error: claimError } = await supabase
+      .from('nfc_fee_reminders')
+      .upsert({
+        id,
+        org_id: orgId,
+        participant_id: participant.id,
+        parent_profile_id: participant.parent_profile_id,
+        kind,
+      }, { onConflict: 'id', ignoreDuplicates: true })
+      .select('id');
+    if (claimError) throw claimError;
+    if (!claimed || claimed.length === 0) return;
 
-  const { error } = await supabase
-    .from('parent_notifications')
-    .upsert({
-      id: `nfc-${kind}-${participant.id}-${cycleKey}`,
-      participant_name: participantName,
-      participant_id: participant.id,
-      parent_profile_id: participant.parent_profile_id || null,
-      org_id: participant.org_id || VYS_ORG_ID,
-      location: org?.name || 'Team VYS',
-      method: 'NFC kartička',
-      text,
-      created_at_text: createdAtText,
-      created_at: now.toISOString(),
-    }, { onConflict: 'id', ignoreDuplicates: true });
-
-  if (error) console.error('NFC notification upsert failed:', error);
+    try {
+      const broadcastId = await deliverParentInboxMessage({
+        orgId,
+        parentProfileId: participant.parent_profile_id,
+        senderName: org?.name || 'Team VYS',
+        title,
+        body,
+      });
+      await supabase.from('nfc_fee_reminders').update({ broadcast_id: broadcastId }).eq('id', id);
+    } catch (deliveryError) {
+      await supabase.from('nfc_fee_reminders').delete().eq('id', id);
+      throw deliveryError;
+    }
+  } catch (error) {
+    console.error('NFC auto message failed:', error);
+  }
 }
 
 // Webhook path for the NFC deposit fee. Skips the generic purchase side effects
@@ -4857,6 +4922,128 @@ app.get('/api/parent/nfc-card/:participantId', asyncRoute(async (request, respon
   });
 }));
 
+// Upomínka rodiči za nevrácenou / ztracenou kartičku — admin ji posílá ručně
+// z okna „Mají zaplatit". Do zvonečku v aplikaci + push vždy, SMS jen na
+// výslovné přání (stojí kredit, jen Team VYS a jen 8–21 h). dryRun vrátí přesné
+// znění, telefon a počet zařízení s appkou — nic neodešle ani nezapíše.
+function nfcFeeReminderTexts(state) {
+  const participant = state.participant;
+  const firstName = String(participant.first_name || '').trim() || 'Dítě';
+  const fullName = `${participant.first_name || ''} ${participant.last_name || ''}`.trim() || firstName;
+  const orgName = state.org?.name || 'Team VYS';
+  const fee = state.fee;
+  const dueText = state.countdown?.dueAt
+    ? new Date(state.countdown.dueAt).toLocaleDateString('cs-CZ', { timeZone: 'Europe/Prague' })
+    : null;
+  if (state.status === 'lost') {
+    return {
+      title: `Poplatek za ztracenou kartičku – ${firstName}`,
+      body: `Dobrý den, NFC kartička dítěte ${fullName} je vedená jako ztracená. Poplatek ${fee} Kč prosím zaplaťte kartou v aplikaci v sekci Děti. Děkujeme, ${orgName}`,
+      smsBody: `Kartička dítěte ${firstName} je vedená jako ztracená. Poplatek ${fee} Kč prosím zaplaťte v aplikaci VYS v sekci Děti. Děkujeme.`,
+    };
+  }
+  return {
+    title: `Nevrácená NFC kartička – ${firstName}`,
+    body: `Dobrý den, ${fullName} má stále u sebe NFC kartičku z kroužku a lhůta na vrácení vypršela${dueText ? ` ${dueText}` : ''}. Vraťte ji prosím trenérovi na nejbližším tréninku, nebo v aplikaci v sekci Děti zaplaťte poplatek ${fee} Kč kartou. Děkujeme, ${orgName}`,
+    smsBody: `${firstName} má stále u sebe NFC kartičku z kroužku, lhůta na vrácení vypršela${dueText ? ` ${dueText}` : ''}. Vraťte ji prosím trenérovi na tréninku, nebo zaplaťte poplatek ${fee} Kč v aplikaci VYS v sekci Děti. Děkujeme.`,
+  };
+}
+
+async function nfcFeeReminderForParticipant({ participantId, orgId, profile, dryRun, wantSms }) {
+  let state;
+  try {
+    state = await nfcCardStateForParticipant(participantId, { notify: false });
+  } catch {
+    return { participantId, status: 'skipped', reason: 'Dítě nenalezeno.' };
+  }
+  const participant = state.participant;
+  const name = `${participant.first_name || ''} ${participant.last_name || ''}`.trim() || participantId;
+  const base = { participantId, name };
+  if ((participant.org_id || VYS_ORG_ID) !== orgId) return { ...base, status: 'skipped', reason: 'Dítě nepatří k tvé organizaci.' };
+  if (!state.canPayFee) return { ...base, status: 'skipped', reason: 'Poplatek teď nedluží — kartička je vrácená, zaplacená, nebo ještě běží lhůta.' };
+  const parentProfileId = participant.parent_profile_id;
+  if (!parentProfileId) return { ...base, status: 'skipped', reason: 'Dítě nemá propojený rodičovský účet.' };
+
+  const texts = nfcFeeReminderTexts(state);
+  const orgName = state.org?.name || 'Team VYS';
+  const smsText = smsPlainText(`${orgName}: ${texts.smsBody}`).slice(0, 318);
+  const phone = (await resolveParentSmsNumbers([parentProfileId])).get(parentProfileId) || null;
+
+  if (dryRun) {
+    const { count: pushDevices } = await supabase
+      .from('push_tokens')
+      .select('token', { count: 'exact', head: true })
+      .eq('profile_id', parentProfileId);
+    return { ...base, status: 'preview', title: texts.title, body: texts.body, smsText, phone, pushDevices: pushDevices || 0 };
+  }
+
+  // Dvojklik nebo dvě otevřená okna: stejnému dítěti nejvýš jednou za 10 minut.
+  const { data: recent } = await supabase
+    .from('nfc_fee_reminders')
+    .select('id')
+    .eq('participant_id', participantId)
+    .eq('kind', 'manual')
+    .gte('created_at', new Date(Date.now() - 10 * 60 * 1000).toISOString())
+    .limit(1);
+  if (recent && recent.length > 0) return { ...base, status: 'skipped', reason: 'Upomínka tomuhle rodiči odešla před chvílí.' };
+
+  const broadcastId = await deliverParentInboxMessage({
+    orgId,
+    parentProfileId,
+    senderId: profile.id,
+    senderName: orgName,
+    title: texts.title,
+    body: texts.body,
+  });
+  const pushed = await sendExpoPushToProfiles([parentProfileId], texts.title, texts.body);
+  let smsSent = false;
+  if (wantSms && phone) {
+    smsSent = (await sendSmsToParents([parentProfileId], orgName, texts.smsBody)) > 0;
+  }
+  const createdAt = new Date().toISOString();
+  const { error: logError } = await supabase.from('nfc_fee_reminders').insert({
+    id: `manual-${participantId}-${Date.now()}`,
+    org_id: orgId,
+    participant_id: participantId,
+    parent_profile_id: parentProfileId,
+    kind: 'manual',
+    broadcast_id: broadcastId,
+    pushed,
+    sms_sent: smsSent,
+    sent_by: profile.id,
+    created_at: createdAt,
+  });
+  if (logError) console.error('NFC reminder log failed:', logError);
+  return { ...base, status: 'sent', pushed, smsSent, smsRequested: wantSms, phone, createdAt };
+}
+
+app.post('/api/admin/nfc/fee-reminders', asyncRoute(async (request, response) => {
+  requireServices();
+  const profile = await requireAdmin(request);
+  const orgId = await adminOrgId(profile);
+  const participantIds = Array.isArray(request.body.participantIds)
+    ? Array.from(new Set(request.body.participantIds.map((id) => optionalString(id)).filter(Boolean))).slice(0, 100)
+    : [];
+  if (participantIds.length === 0) throw httpError('Vyber aspoň jedno dítě.', 400);
+
+  const dryRun = request.body.dryRun === true;
+  const smsAvailable = smsConfigured() && orgId === VYS_ORG_ID;
+  const wantSms = request.body.sendSms === true;
+  if (wantSms && !smsAvailable) throw httpError('SMS brána pro tvou organizaci není zapojená.', 400);
+  if (wantSms && !dryRun) {
+    const pragueHour = Math.floor(pragueNowMinutes() / 60);
+    if (pragueHour < 8 || pragueHour >= 21) {
+      throw httpError('SMS posíláme jen mezi 8. a 21. hodinou. Teď pošli upomínku jen do aplikace, nebo SMS zkus ráno.', 400);
+    }
+  }
+
+  const results = [];
+  for (const participantId of participantIds) {
+    results.push(await nfcFeeReminderForParticipant({ participantId, orgId, profile, dryRun, wantSms }));
+  }
+  response.json({ dryRun, smsAvailable, results });
+}));
+
 // Stripe Checkout for the NFC deposit fee. Only allowed once the card is lost
 // or the return deadline has passed — the server re-validates, the client UI
 // gating is just convenience.
@@ -6466,14 +6653,15 @@ function normalizePhoneForSms(value) {
   return null;
 }
 
-async function sendSmsToParents(parentProfileIds, title, body) {
-  if (!smsConfigured() || parentProfileIds.length === 0) return 0;
+// Telefon rodiče pro SMS: z profilu, jinak číslo zapsané u jeho dítěte.
+async function resolveParentSmsNumbers(parentProfileIds) {
+  const phoneByProfile = new Map();
+  if (parentProfileIds.length === 0) return phoneByProfile;
   const { data: profiles, error } = await supabase
     .from('app_profiles')
     .select('id, phone')
     .in('id', parentProfileIds);
   if (error) throw error;
-  const phoneByProfile = new Map();
   (profiles || []).forEach((row) => {
     const number = normalizePhoneForSms(row.phone);
     if (number) phoneByProfile.set(row.id, number);
@@ -6495,6 +6683,12 @@ async function sendSmsToParents(parentProfileIds, title, body) {
       if (number) phoneByProfile.set(row.parent_profile_id, number);
     });
   }
+  return phoneByProfile;
+}
+
+async function sendSmsToParents(parentProfileIds, title, body) {
+  if (!smsConfigured() || parentProfileIds.length === 0) return 0;
+  const phoneByProfile = await resolveParentSmsNumbers(parentProfileIds);
   const numbers = Array.from(new Set(phoneByProfile.values()));
   if (numbers.length === 0) return 0;
 
