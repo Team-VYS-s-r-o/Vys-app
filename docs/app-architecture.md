@@ -310,6 +310,9 @@ kartičky. `teamvys_update_nfc_settings()` / `teamvys_update_org_name()` — zá
     mít `to authenticated` a podmínku na `auth.uid()` / roli. Kontrola:
     `select tablename, policyname, cmd, qual from pg_policies where schemaname='public' and roles::text ~ 'public|anon';`
     — s `true` smí zůstat jen `products` a `product_faqs`.
+12. **Výplata trenéra se nepočítá podle `created_at`.** Patří do ní nevyplacené záznamy docházky
+    (`paid_period_key is null`) podle **měsíce tréninku**; po odeslání převodu server záznamy označí.
+    Výběr podle data zápisu platil zpětné zápisy dvakrát nebo vůbec. Viz sekce *Výplaty trenérů* na konci.
 
 ---
 
@@ -402,3 +405,12 @@ Leady z Meta formulářů **nejsou v DB** — žijí v Google Tabulkách „Lead
 - **`POST /api/lead-sms/flush`** (server.js, hned za `sendSmsToParents`): odešle, co je ve frontě (max 60 na zavolání, atomické převzetí řádku), vrátí `{sent, failed, remaining, credit}`. **Nepřijímá číslo ani text**, proto je veřejný — bez zápisu do DB přes něj nikdo SMS neodešle. Jen čísla +420, text bez diakritiky max 306 znaků (2 segmenty), **mimo 8–21 h neposílá** (vrací `deferred`).
 - **Kdo do fronty zapisuje:** marketingový autopilot skriptem `~/.claude/scheduled-tasks/marketing-autopilot/lead_sms.py <Mesto> <telefony…>` (SQL přes `npx supabase db query --linked`, pak flush). Šablona SMS a rozvrhy měst jsou v tom skriptu — při změně rozvrhu upravit i tam.
 - Kredit BulkGate: ~2 kredity za SMS (2 segmenty); stav vrací flush (`credit.credit`).
+
+## Výplaty trenérů (od 4. 12. 2026)
+
+- **Částku určuje jen server:** `POST /api/admin/trainer-payouts` → `calculateTrainerPayout()` v `server.js`. Částka poslaná z adminu slouží jen ke kontrole, žádný fallback na ni není. Když server spočítá 0, vrátí 400 („Za YYYY-MM už není co vyplácet … Obnov stránku.").
+- **Co patří do výplaty za měsíc P:** nevyplacené řádky `coach_attendance_records` a `admin_attendance_adjustments` (`paid_period_key is null`), jejichž měsíc tréninku je P (`trainingMonthKey()`: `date_text` „d. m. yyyy", jinak `created_at`). Nevyplacený řádek ze staršího měsíce, za který už výplata odešla (zpětný zápis), jde jako **doplatek** do nejbližší další výplaty.
+- **Značka zaplacení:** po upsertu převodu do `admin_coach_payout_transfers` server zapíše `paid_period_key = P` na použité řádky. Když se to nepovede, výplata platí a odpověď nese `warning`. Trigger `teamvys_guard_paid_period_key()` nedovolí značku měnit nikomu kromě service role (trenér si upsertem z appky záznam „neodznačí").
+- **Bonusy:** `coach_payouts.approved_bonuses` je celoživotní součet. Do výplaty jde jen `approved_bonuses − Σ admin_coach_payout_transfers.bonus_amount` (vyplacená část se ukládá ke každému převodu). Bonus vítěze žebříčku se počítá za konkrétní měsíc.
+- **Admin (aplikacevys.cz, `admin-dashboard.tsx`) počítá stejně:** Výplaty = `payoutForPeriod()` (měsíc s odeslanou výplatou ukazuje 0 + řádek doplatku); detail trenéra = `coachOwedSummary()` („k výplatě" jen za uzavřené nevyplacené měsíce, běžící měsíc zvlášť); Finance → dlaždice Trenéři podle vybraného období; karta v Přehledu = aktuální měsíc.
+- Migrace `20261204120000_coach_payout_paid_markers.sql`: sloupce `paid_period_key` a `bonus_amount`, guard trigger, backfill podle `created_at` v období odeslaných výplat (ověřeno: označené součty = hrubé říjnové částky všech 7 převodů) a ruční výjimka Karolína Ryšková (trénink 17. 10. zapsaný 9. 11. → `2026-10`).
