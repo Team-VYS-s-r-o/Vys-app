@@ -221,8 +221,11 @@ Admin dashboard podle ní počítá, kdo ještě neodsouhlasil nové podmínky.
 
 ## 4. Repo 3 — `vys-aplikace` (Expo)
 
-Expo 54, React 19, React Native 0.81, Expo Router, `typedRoutes` + `reactCompiler`.
-Verze **1.0.3**, Android versionCode **18**, iOS buildNumber **26**, bundle `com.teamvys.app`.
+Expo SDK 57, React 19.2, React Native 0.86, Expo Router, `typedRoutes` + `reactCompiler` (do 4. 12. 2026 SDK 54 / RN 0.81).
+Verze **1.0.13**, Android versionCode **40**, iOS buildNumber **46** (5. 12. 2026), bundle `com.teamvys.app`.
+iOS se staví s **Xcode 27 / iOS 27 SDK**: `eas.json` → `ios.image = macos-tahoe-26.6-xcode-27.1` + `app.json` → `expo-build-properties`
+`ios.enableSceneSupport: true` (bez scén appka z Xcode 27 na iOS 27 nenaběhne). Podrobnosti a pasti: `vys-aplikace/CLAUDE.md`,
+sekce „Expo SDK 57 + Xcode 27“.
 37 souborů v `lib/`, 29 hooks, 40 komponent.
 
 ### Čtyři role = čtyři skupiny obrazovek
@@ -349,7 +352,7 @@ kartičky. `teamvys_update_nfc_settings()` / `teamvys_update_org_name()` — zá
 | teamvys.cz | totéž z kořene repa (auto-deploy nejede) | `vys-web` |
 | Admin | `cd ~/Desktop/aplikacevys.cz && npm run build && npx vercel --prod --yes` | `aplikacevys-web` |
 | Web appka | `cd ~/Desktop/vys-aplikace && npm run deploy:web` | `vys-expo-web-export` |
-| Store buildy | `npx eas-cli build --platform all --profile production --auto-submit` | — |
+| Store buildy | `npx eas-cli@latest build --platform all --profile production --non-interactive --auto-submit-with-profile alpha --no-wait` (Node 22+) | — |
 
 Web appka má veřejnou URL **`https://app.aplikacevys.cz`**. Odkazy nehardcodovat —
 používat `lib/app-urls.ts` (`webAppUrl()`), jinak uživatel po návratu z Stripe přijde o session.
