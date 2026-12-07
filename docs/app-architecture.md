@@ -341,6 +341,13 @@ kartičky. `teamvys_update_nfc_settings()` / `teamvys_update_org_name()` — zá
     vidí děti načtené kolegou hned. Novou tabulku pro živé změny je nutné do publikace přidat
     (`alter publication supabase_realtime add table public.<tabulka>`); RLS platí i pro doručení.
     Kontrola: `select tablename from pg_publication_tables where pubname='supabase_realtime';`
+15. **Web appky v Safari na iPhonu (opraveno 7. 12. 2026).** QR skener na webu má vlastní soubor
+    `components/qr-scanner.web.tsx` (getUserMedia + `jsqr`), protože `expo-camera` v prohlížeči na iPhonu QR
+    nenačítala; vzhled sdílí s telefonem přes `qr-scanner-chrome.tsx` (ruční zadání kódu, vysvětlení když kamera nejde).
+    Šířku spodních lišt nikdy nedržet pevným minimem (dřív 320 px → na užším zobrazení lišta vyjela z obrazovky).
+    Pole na dotykových zařízeních mají aspoň 16 px (`lib/web-global-styles.ts`), jinak Safari po klepnutí stránku
+    přiblíží a nechá ji posunutou. Bez Xcode jde Safari nasimulovat přes Playwright WebKit (`npx playwright install webkit`),
+    kameru podvrhnout přes `canvas.captureStream()`.
 
 ---
 
