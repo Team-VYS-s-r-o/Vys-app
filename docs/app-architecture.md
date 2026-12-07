@@ -348,6 +348,18 @@ kartičky. `teamvys_update_nfc_settings()` / `teamvys_update_org_name()` — zá
     Pole na dotykových zařízeních mají aspoň 16 px (`lib/web-global-styles.ts`), jinak Safari po klepnutí stránku
     přiblíží a nechá ji posunutou. Bez Xcode jde Safari nasimulovat přes Playwright WebKit (`npx playwright install webkit`),
     kameru podvrhnout přes `canvas.captureStream()`.
+16. **Velké písmo v telefonu (od 7. 12. 2026, build 1.0.13/49).** Appka (vys-aplikace) roste s nastavením písma
+    telefonu nejvýš na 1,35× (`MAX_FONT_SCALE` v `lib/jsx/scaled-text.ts`). `Text.defaultProps` v Reactu 19 nefunguje,
+    proto to řeší vlastní JSX vrstva: `babel.config.js` dává kódu appky `jsxImportSource: '@/lib/jsx'` (node_modules
+    jdou přes běžný preset — alias tam neplatí; `test` v `overrides` musí být funkce, ne RegExp) a ta přidá
+    `maxFontSizeMultiplier` každému `Text`/`TextInput`/`Animated.Text`. Komponenta, která chce jiný strop, si
+    `maxFontSizeMultiplier` nastaví sama. Náhled bez telefonu: na dev webu `localStorage.setItem('vys.fontPreview','1.35')`
+    a obnovit. Nové prvky s textem nedělat s pevnou šířkou (útržek vstupenky první lekce se kvůli `width: 72` usekával).
+17. **Výsledek načtení čipu / QR u trenéra** je plovoucí karta nad spodní lištou (`components/coach/scan-outcome.tsx`:
+    `ScanDock`, `ScanOutcomeCard`, `TrialScanCard`), ne řádek textu v kartě. V `attendance.tsx` se hlásí přes
+    `report({ tone, name, headline, detail, entries })`. Není to `Modal` (pral by se se systémovým oknem NFC na iPhonu).
+    Úspěch zmizí sám po 7 s, varování a chyby čekají na zavření. Pozadí karty je skoro plná bílá — průhledné sklo
+    nad seznamem nešlo číst.
 
 ---
 
