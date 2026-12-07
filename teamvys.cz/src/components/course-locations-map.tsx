@@ -64,8 +64,11 @@ const PIN_CSS = `
 .vp--right .vp__body { transform-origin: 0% 50%; }
 .vp__count { display: grid; place-items: center; min-width: 26px; height: 26px; padding: 0 7px; box-sizing: border-box; border-radius: 999px; background: #8B1DFF; color: #fff; font-size: 12px; font-weight: 900; font-variant-numeric: tabular-nums; flex-shrink: 0; }
 .vp.is-interest .vp__count { background: #FFB21A; color: #171220; }
-/* Jeden kroužek ve městě: místo jedničky jen bílá tečka — číslo má smysl až od dvou. */
-.vp__dot { width: 8px; height: 8px; border-radius: 50%; background: #fff; }
+/* Místo fialového kolečka logo Team VYS. Víc kroužků ve městě = malé číslo v rohu loga (číslo má smysl až od dvou). */
+.vp__logo { position: relative; display: block; width: 28px; height: 28px; flex-shrink: 0; }
+.vp__logo img { display: block; width: 100%; height: 100%; object-fit: contain; }
+.vp__badge { position: absolute; right: -5px; top: -4px; display: grid; place-items: center; min-width: 15px; height: 15px; padding: 0 3px; box-sizing: border-box; border-radius: 999px; background: #8B1DFF; color: #fff; font-size: 9.5px; font-weight: 900; line-height: 1; font-variant-numeric: tabular-nums; box-shadow: 0 0 0 1.5px #fff; }
+.vp.is-active .vp__badge { box-shadow: 0 0 0 1.5px #171220; }
 .vp__text { display: flex; flex-direction: column; line-height: 1.15; }
 .vp__city { font-size: 13px; font-weight: 800; }
 /* Sbalený řádek s tělocvičnou nesmí pilulku roztahovat ani do šířky — proto i max-width: 0. */
@@ -80,9 +83,10 @@ const PIN_CSS = `
 @keyframes vp-pulse { 0% { box-shadow: 0 0 0 0 rgba(255,255,255,0.5); } 100% { box-shadow: 0 0 0 11px rgba(255,255,255,0); } }
 /* Telefon: celá republika na úzké mapě — menší pilulky, ať se města nepřekrývají. */
 @media (max-width: 640px) {
-  .vp__body { padding: 3px 8px 3px 3px; gap: 4px; border-radius: 13px; }
+  .vp__body { padding: 3px 8px 3px 5px; gap: 4px; border-radius: 13px; }
   .vp__count { min-width: 16px; height: 16px; padding: 0 4px; font-size: 10px; }
-  .vp__dot { width: 6px; height: 6px; }
+  .vp__logo { width: 19px; height: 19px; }
+  .vp__badge { right: -4px; top: -4px; min-width: 12px; height: 12px; padding: 0 2px; font-size: 8px; box-shadow: 0 0 0 1px #fff; }
   .vp__city { font-size: 11px; }
   .vp__body::after { width: 9px; height: 9px; }
   .vp--top .vp__body::after { bottom: -4px; }
@@ -229,7 +233,7 @@ export function CourseLocationsMap({ locations, onCityPick, activeCity }: { loca
         const icon = L.divIcon({
           className: 'vp-anchor',
           iconSize: [0, 0],
-          html: `<div class="vp vp--${dir}${pin.interestOnly ? ' is-interest' : ''}" data-city="${escapeHtml(pin.key)}" style="--d:${120 + index * 70}ms"><div class="vp__in"><div class="vp__body"><span class="vp__count">${pin.interestOnly ? '?' : pin.count > 1 ? pin.count : '<span class="vp__dot"></span>'}</span><span class="vp__text"><span class="vp__city">${escapeHtml(pin.city)}</span><span class="vp__sub">${escapeHtml(sub)}</span></span></div></div></div>`,
+          html: `<div class="vp vp--${dir}${pin.interestOnly ? ' is-interest' : ''}" data-city="${escapeHtml(pin.key)}" style="--d:${120 + index * 70}ms"><div class="vp__in"><div class="vp__body">${pin.interestOnly ? '<span class="vp__count">?</span>' : `<span class="vp__logo"><img src="/vys-logo-pin.webp" alt="" width="28" height="28" decoding="async" />${pin.count > 1 ? `<span class="vp__badge">${pin.count}</span>` : ''}</span>`}<span class="vp__text"><span class="vp__city">${escapeHtml(pin.city)}</span><span class="vp__sub">${escapeHtml(sub)}</span></span></div></div></div>`,
         });
         const marker = L.marker([point.lat, point.lng], { icon, title: `${pin.city} — ${sub}`, riseOnHover: true }).addTo(map);
         marker.on('click', () => pickRef.current?.(pin.key));
