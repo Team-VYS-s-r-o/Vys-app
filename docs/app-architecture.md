@@ -360,6 +360,15 @@ kartičky. `teamvys_update_nfc_settings()` / `teamvys_update_org_name()` — zá
     `report({ tone, name, headline, detail, entries })`. Není to `Modal` (pral by se se systémovým oknem NFC na iPhonu).
     Úspěch zmizí sám po 7 s, varování a chyby čekají na zavření. Pozadí karty je skoro plná bílá — průhledné sklo
     nad seznamem nešlo číst.
+18. **Příchod a odchod dítěte (od 7. 12. 2026).** `participants.arrival_mode` (`parent` | `alone` | `afterschool` =
+    trenér si dítě vyzvedne ve školní družině; `NULL` = rodič ještě nevybral) a `participants.departure_mode`
+    (`parent` | `alone` | `authorized` + `authorized_people`). Rodič obojí mění u dítěte v dlaždici **Doprovod**
+    (`components/parent/escort-picker.tsx`) — zapisuje rovnou do `participants` (RLS mu dovolí jen jeho děti), ne přes server.
+    Server bere `arrivalMode` jen při ručním založení dítěte (`POST /api/participants/manual`) a přenáší ho při převodu účtu.
+    Trenér: v Docházce blok „Vyzvednout v družině" se jmény pro vybranou lokalitu, řádek v seznamu svěřenců a v detailu
+    (Zdraví → Příchod a odchod); koordinátor v okně dítěte. Pozor: detail svěřence dává přednost podepsanému dokumentu
+    o odchodu před `departure_mode` — takové dokumenty se dnes nevystavují (7. 12. žádný), kdyby se začaly, musí se to sjednotit.
+    Admin web příchod ani odchod nezobrazuje.
 
 ---
 

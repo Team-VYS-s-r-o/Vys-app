@@ -5604,11 +5604,14 @@ app.post('/api/participants/manual', asyncRoute(async (request, response) => {
   const address = requiredString(request.body.address, 'address');
   const preferredCourse = optionalString(request.body.preferredCourse) ?? '';
   const departureMode = optionalString(request.body.departureMode) ?? 'parent';
+  // Příchod na trénink (parent / alone / afterschool = vyzvednout v družině). Starší appka ho neposílá → NULL = neuvedeno.
+  const arrivalMode = optionalString(request.body.arrivalMode) ?? null;
   const allergies = optionalString(request.body.allergies) ?? 'Bez alergií';
   const healthLimits = optionalString(request.body.healthLimits) ?? 'Bez omezení';
   const medicationNote = optionalString(request.body.medicationNote) ?? 'Bez léků';
 
   if (!['parent', 'alone', 'authorized'].includes(departureMode)) throw httpError('Neplatný způsob odchodu.', 400);
+  if (arrivalMode && !['parent', 'alone', 'afterschool'].includes(arrivalMode)) throw httpError('Neplatný způsob příchodu.', 400);
 
   const participantId = `manual-${slugify(`${firstName}-${lastName}-${dateOfBirth}`)}`;
   await assertParticipantAccessible(actor, participantId);
@@ -5626,6 +5629,7 @@ app.post('/api/participants/manual', asyncRoute(async (request, response) => {
     emergency_phone: emergencyPhone,
     address,
     departure_mode: departureMode,
+    arrival_mode: arrivalMode,
     authorized_people: optionalString(request.body.authorizedPeople),
     allergies,
     health_limits: healthLimits,
@@ -5817,6 +5821,7 @@ app.post('/api/participants/transfer', asyncRoute(async (request, response) => {
     address: pick('address'),
     departure_mode: target.departure_mode && target.departure_mode !== 'parent' ? target.departure_mode : source.departure_mode,
     authorized_people: pick('authorized_people'),
+    arrival_mode: pick('arrival_mode'),
     allergies: pick('allergies'),
     health_limits: pick('health_limits'),
     medication_note: pick('medication_note'),
@@ -9085,7 +9090,7 @@ async function computeRegionFinance(orgId, region, percent, coordinatorId, commi
   const placesList = Array.from(regionPlaces);
   let regionParticipants = [];
   if (placesList.length > 0) {
-    const participantCols = 'id,first_name,last_name,active_course,extra_courses,paid_status,level,xp,attendance_done,trophies,bracelet,bracelet_color,school_year,parent_name,parent_phone,emergency_phone,departure_mode,allergies,health_limits,nfc_card_status,nfc_fee_paid_at';
+    const participantCols = 'id,first_name,last_name,active_course,extra_courses,paid_status,level,xp,attendance_done,trophies,bracelet,bracelet_color,school_year,parent_name,parent_phone,emergency_phone,departure_mode,arrival_mode,allergies,health_limits,nfc_card_status,nfc_fee_paid_at';
     const [primaryRes, extraRes] = await Promise.all([
       supabase.from('participants').select(participantCols).in('active_course', placesList),
       supabase.from('participants').select(participantCols).overlaps('extra_courses', placesList),
@@ -9821,6 +9826,7 @@ app.get('/api/coordinator/overview', asyncRoute(async (request, response) => {
       parent_phone: null,
       emergency_phone: null,
       departure_mode: null,
+      arrival_mode: null,
       allergies: null,
       health_limits: null,
     }));
