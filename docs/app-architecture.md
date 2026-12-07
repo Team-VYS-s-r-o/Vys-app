@@ -369,6 +369,13 @@ kartičky. `teamvys_update_nfc_settings()` / `teamvys_update_org_name()` — zá
     (Zdraví → Příchod a odchod); koordinátor v okně dítěte. Pozor: detail svěřence dává přednost podepsanému dokumentu
     o odchodu před `departure_mode` — takové dokumenty se dnes nevystavují (7. 12. žádný), kdyby se začaly, musí se to sjednotit.
     Admin web příchod ani odchod nezobrazuje.
+19. **Trénink má v appce dvě „plánovaná" místa pro trenéry, ale trenérů na něm může být víc.**
+    `loadSharedCoachSessionSlots()` (`hooks/use-coach-sessions.ts`) skládá trénink podle `město|místo|den|čas` z produktů
+    a řádků `coach_sessions`. První dva trenéři jdou do `assignedCoachId` / `secondCoachId`, třetí a další do
+    `extraCoaches`. Otázku „je to můj trénink" vždy řešit přes `slotHasCoach()` (`lib/coach-content.ts`), ne porovnáním
+    dvou polí — do 7. 12. 2026 třetí trenér trénink mezi dnešními neviděl a nešla mu zapsat docházka
+    (Hradec Králové, Šumperk; čtyři trenéři Jeseník a Písečná). Opraveno ve webu 8. 12. a v buildu 1.0.13 (iOS 51 / Android 45).
+    Zápis docházky trenéra jde jen v okně trénink ± 15 minut a s GPS do 300 m; mimo okno ji doplní koordinátor nebo admin.
 
 ---
 
