@@ -425,6 +425,13 @@ git -c credential.helper= -c "http.https://github.com/.extraheader=Authorization
 - Po podpisu jde rodiči automatický e-mail (SMTP přes `paymentEmailer`, jen Team VYS org) se zněním dokumentu, hodnotami a časem podpisu.
 - Admin (aplikacevys.cz, sekce dokumentů) ukazuje u podepsaného řádku kdo · kdy přesně · roli · verzi · IP a náhled „Znění dokumentu v okamžiku podpisu“ ze snapshotu.
 
+## Dokumenty u produktu (od 7. 12. 2026 i ve formuláři Přidat produkt)
+
+- Dokument produktu = řádek `document_slots` s `product_id` (výchozí dokumenty organizace mají `product_id` NULL a platí pro celý typ aktivity). `fulfillment`: `electronic` = šablona z knihovny (`template_id` → `document_templates.body`), rodič vyplní a podepíše v appce; `upload` = soubor ke stažení (`template_path` v bucketu `document-templates`), rodič ho vyplní a nahraje zpět.
+- **Admin:** u existujícího produktu karta `ProductDocumentSlotsCard`; při zakládání oddíl „Dokumenty" (`NewProductDocumentsField` v `product-document-slots-card.tsx`) — koncepty se zapíšou hned po vytvoření produktu (`persistProductDocumentDrafts`), protože dřív produkt nemá id. Jde přidat dokument z knihovny (elektronický i souborový) nebo nahrát vlastní soubor.
+- **Dokumenty visí na základním produktu.** Varianta kroužku `-15` a další turnusy tábora (`-t2`… → `-t1`) je sdílejí: appka `documentSlotProductIds()` v `hooks/use-document-slots.ts`, server stejnojmenná funkce (brána před platbou `assertRequiredDocumentsSigned` i `POST /api/course-documents/sign`). **Appka to umí až od buildu 1.0.13 (iOS 47 / Android 41)** — starší verze u varianty `-15` dokument produktu neukážou.
+- Server před platbou vynucuje jen povinné **elektronické** dokumenty; povinné nahrání souboru hlídá brána v appce (`purchase-doc-gate.tsx`).
+
 ## SMS leadům z reklam (od 23. 11. 2026)
 
 Leady z Meta formulářů **nejsou v DB** — žijí v Google Tabulkách „Leady Meta - <Město>". Aby jim šla poslat SMS přes stejnou bránu (BulkGate) jako rodičům:
