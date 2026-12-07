@@ -5149,6 +5149,13 @@ app.get('/api/payments/publishable-key', asyncRoute(async (request, response) =>
   response.json({ publishableKey: org.stripe_publishable_key });
 }));
 
+// Dokumenty produktu visí v adminu na základním produktu: sdílí je varianta „-15"
+// (druhá permanentka kroužku) i další turnusy tábora („-t2"… → „-t1").
+function documentSlotProductIds(productId) {
+  const id = String(productId);
+  return Array.from(new Set([id, id.replace(/-15$/, ''), id.replace(/-t\d+$/, '-t1')]));
+}
+
 // Sign-before-pay vynucené i na serveru: povinné elektronické dokumenty musí
 // být podepsané pro dítě, ZA KTERÉ se platí. Chrání před záměnou dítěte mezi
 // podpisem a platbou (říjen 2026: dokumenty Fotios, platba Manolis) i před
@@ -5157,7 +5164,7 @@ async function assertRequiredDocumentsSigned(product, participantId, participant
   const activityType = String(product.type || '');
   if (!['Kroužek', 'Krouzek', 'Tábor', 'Tabor', 'Workshop'].includes(activityType)) return;
   const orgId = product.org_id || VYS_ORG_ID;
-  const baseProductId = String(product.id).replace(/-15$/, '');
+  const slotProductIds = documentSlotProductIds(product.id);
 
   const { data: slots, error: slotsError } = await supabase
     .from('document_slots')
@@ -5169,14 +5176,14 @@ async function assertRequiredDocumentsSigned(product, participantId, participant
   if (slotsError) throw slotsError;
   const requiredSlots = (slots || []).filter((slot) =>
     String(slot.activity_type || '') === activityType
-    && (!slot.product_id || slot.product_id === product.id || slot.product_id === baseProductId));
+    && (!slot.product_id || slotProductIds.includes(slot.product_id)));
   if (requiredSlots.length === 0) return;
 
   const { data: docs, error: docsError } = await supabase
     .from('course_documents')
     .select('id,slot_id,status,product_id')
     .eq('participant_id', participantId)
-    .in('product_id', [product.id, baseProductId])
+    .in('product_id', slotProductIds)
     .eq('status', 'signed')
     .is('superseded_by', null);
   if (docsError) throw docsError;
@@ -6267,7 +6274,6 @@ app.post('/api/course-documents/sign', asyncRoute(async (request, response) => {
 
   const product = await getProduct(productId);
   const orgId = product.org_id || VYS_ORG_ID;
-  const baseProductId = String(product.id).replace(/-15$/, '');
 
   const { data: slot, error: slotError } = await supabase
     .from('document_slots')
@@ -6277,7 +6283,7 @@ app.post('/api/course-documents/sign', asyncRoute(async (request, response) => {
   if (slotError) throw slotError;
   if (!slot || !slot.active) throw httpError('Dokument k podpisu nebyl nalezen.', 404);
   if (String(slot.org_id) !== String(orgId)) throw httpError('Dokument nepatří k organizaci tohoto produktu.', 403);
-  if (slot.product_id && slot.product_id !== product.id && slot.product_id !== baseProductId) throw httpError('Dokument nepatří k tomuto produktu.', 400);
+  if (slot.product_id && !documentSlotProductIds(product.id).includes(slot.product_id)) throw httpError('Dokument nepatří k tomuto produktu.', 400);
 
   const { data: participant, error: participantError } = await supabase
     .from('participants')
