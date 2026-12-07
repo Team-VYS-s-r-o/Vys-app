@@ -147,7 +147,9 @@ rozpad kraje po městech (`buildRegionLocations`): souřadnice, termíny, děti,
 hodnocení, zisk a výdaje za tento/minulý měsíc/celkem, smlouvy s halou (`product_admin_info`) a faktury
 podle `invoices.gym_place`. Finance, smlouvy a faktury jen s oprávněním `finance`. Soubory otevírá
 `GET /api/coordinator/location-file-url` (ověří, že patří do kraje). Appka: `components/coordinator/locations-map.tsx`
-(Leaflet dokument `lib/locations-map-html.ts` — iframe na webu, WebView v nativu). Stejná mapa pro admina
+(Leaflet dokument `lib/locations-map-html.ts` — iframe na webu, WebView v nativu): na PC `CoordinatorMapStage`
+= mapa přes celou stránku Přehledu, i pod nadpisem a boční lištou; na telefonu a tabletu `CoordinatorLocationsMap` = karta.
+Blízká města se na mapě sama rozestoupí (`spreadPins`). Stejná mapa pro admina
 je v aplikacevys.cz (`locations-overview-map.tsx`), ta si data skládá v prohlížeči.
 
 **Barvy koordinátorů na mapě:** kolečko špendlíku nese barvu koordinátora, kterému město patří (podle `products.region`);
@@ -235,7 +237,7 @@ sekce „Expo SDK 57 + Xcode 27“.
 | `(tabs)` | **dítě** | home, tricks, rewards, dochazka, souboj (skrytá, spouští ji FIGHT u arény; hra kočka vs pes, `lib/battle/engine.ts`), leaderboard, tutorials |
 | `(parent)` | **rodič** | rodic, deti, platby, organizace, profil |
 | `(coach)` | **trenér** | coach, attendance, qr, wards, ward-detail, coach-leaderboard, coach-profile, coach-games, coach-inspiration, participant-search |
-| `(koordinator)` | **koordinátor** | koordinator, krouzky, dochazka, treneri, navrhy, ukoly, vyplaty |
+| `(koordinator)` | **koordinátor** | koordinator, krouzky, dochazka, treneri, navrhy, ukoly, zpravy, vyplaty |
 
 Mimo skupiny: `sign-in`, `index`, `qr-claim` (vázání dítěte QR kódem, bez loginu), `spots` (mapa).
 
@@ -243,6 +245,10 @@ Mimo skupiny: `sign-in`, `index`, `qr-claim` (vázání dítěte QR kódem, bez 
 obrazovky na PC rozložení — tabulky a číselné karty z `components/coordinator/desktop.tsx`, detaily v okně
 (`SheetModal` se `size`). Na PC se nic nerozbaluje do stránky; `CollapsiblePanel` se tam sám změní na dlaždici
 s oknem. Telefon a nativní appka jedou původním rozložením.
+**Přehled na PC** (8. 12. 2026) nemá hlavičku záložek ani karty s penězi: stránku vyplňuje mapa a dlaždice na ní plavou
+(`CoordMapScreen`, `CoordPageTitle` v `screen.tsx`; `OnMapProvider` v `ui.tsx` dá dlaždicím rozmazané sklo). Kraj bez mapy,
+načítání a chyba mají obal `CoordOverviewFrame`. Rozpis peněz kraje je ve Výplatách → karta „Provize“
+(`region-finance-window.tsx`).
 
 **Route guard** je v `app/_layout.tsx`: role se drží v AsyncStorage pod `vys.role`,
 nepřihlášený letí na `/sign-in`, neschválený trenér se odhlásí, špatná sekce → přesměrování.
