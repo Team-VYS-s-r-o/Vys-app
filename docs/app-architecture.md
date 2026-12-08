@@ -382,6 +382,14 @@ kartičky. `teamvys_update_nfc_settings()` / `teamvys_update_org_name()` — zá
     dvou polí — do 7. 12. 2026 třetí trenér trénink mezi dnešními neviděl a nešla mu zapsat docházka
     (Hradec Králové, Šumperk; čtyři trenéři Jeseník a Písečná). Opraveno ve webu 8. 12. a v buildu 1.0.13 (iOS 51 / Android 45).
     Zápis docházky trenéra jde jen v okně trénink ± 15 minut a s GPS do 300 m; mimo okno ji doplní koordinátor nebo admin.
+20. **Kdo trénuje který kroužek = `products.coach_ids` ∪ `coach_sessions`.** `coach_ids` plní jen ruční přiřazení v adminu;
+    trenér, který se přidá v aplikaci, a kroužky založené koordinátorem mají jen řádky v `coach_sessions`. Každý přehled
+    trenérů podle kroužků proto musí číst obojí (admin: `buildCoachPlacementGroups` + `coachSessionMatchesProduct`,
+    `buildSharedTrainingSlots`). Do 8. 12. 2026 admin → Trenéři → Kroužky podle míst četl jen `coach_ids` a kroužky bez
+    trenéra schovával — chyběl Hradec Králové, Brandýs, Vyškov, Prostějov, Vršovice.
+21. **`parent_payments.status`** smí být `paid` | `due` | `overdue` | `refunded` (poslední až od 8. 12. 2026 — do té doby
+    check constraint zápis `refunded` tiše odmítal a vrácené platby zůstávaly `paid`). Vratka ve Stripe dashboardu se do
+    systému propíše sama přes webhook `charge.refunded` (nákup `Stornováno`, permanentka smazaná, e-mail rodiči).
 
 ---
 
