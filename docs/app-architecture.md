@@ -266,7 +266,13 @@ otevření záložky Docházka (`useFocusEffect`). Dřív se docházka načetla 
 děti načtené kolegou (ani sebou z jiného zařízení), dokud appku nezabil. Záznamy se slučují podle jmen dětí,
 takže čerstvé lokální načtení se nepřepíše starší verzí ze serveru.
 
-**Tutoriál:** `SpotlightTour`, klíče `vys.tour.<role>.v2` v AsyncStorage. Reset = smazat je.
+**Tutoriál:** `components/onboarding/spotlight-tour.tsx` (`SpotlightTour`) — karta nad spodní lištou a kolečko se šipkou nad
+popisovanou záložkou. Kreslí se **uvnitř layoutu role, ne v Modalu** (stejné souřadnice jako lišta; v telefonním shellu na PC
+zůstane v telefonu). Že ho uživatel viděl, si pamatuje **účet** (`user_metadata.vys_tours.<role>` přes `supabase.auth.updateUser`)
+i zařízení (`vys.tour.<role>.v2` v AsyncStorage); zapisuje se už při zobrazení. Funkce `hasSeenTour` / `markTourSeen` v
+`lib/onboarding.ts`. Reset na testování = smazat klíč v zařízení **a** `vys_tours` v metadatech účtu (v prototypovém režimu
+bez přihlášení stačí klíč). Dokud tutoriál čeká nebo běží (`lib/tour-state.ts`), nové oznámení rodiče přes celý displej
+i prosba o recenzi počkají — okna se dřív otevírala přes sebe.
 
 **`lib/legal.ts`:** `LEGAL_BASE_URL = 'https://aplikacevys.cz'`, `LEGAL_VERSION = '2026-10-06'`.
 
@@ -396,6 +402,11 @@ kartičky. `teamvys_update_nfc_settings()` / `teamvys_update_org_name()` — zá
     na vrácení a záloha). Trigger páruje podle jména v rámci organizace, takže označí i duplicitní profil stejného jména.
 
 ---
+
+23. **`supabase.auth.signOut()` bez rozsahu odhlásí účet na VŠECH zařízeních.** Výchozí rozsah je `global` — zruší všechny relace
+    uživatele. Appka i admin volají odhlášení i uvnitř přihlašování (kód z e-mailu na novém zařízení: heslo projde → odhlásit →
+    poslat kód; špatně zvolená role; neschválený trenér), takže přihlášení na webu odhlásilo telefon a naopak („pořád to chce
+    přihlášení", 9. 12. 2026). Všude proto `signOut({ scope: 'local' })`; výjimka je odhlášení po změně hesla, to má zůstat globální.
 
 ## 7. Deploy — rychlá tabulka
 
