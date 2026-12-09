@@ -390,6 +390,10 @@ kartičky. `teamvys_update_nfc_settings()` / `teamvys_update_org_name()` — zá
 21. **`parent_payments.status`** smí být `paid` | `due` | `overdue` | `refunded` (poslední až od 8. 12. 2026 — do té doby
     check constraint zápis `refunded` tiše odmítal a vrácené platby zůstávaly `paid`). Vratka ve Stripe dashboardu se do
     systému propíše sama přes webhook `charge.refunded` (nákup `Stornováno`, permanentka smazaná, e-mail rodiči).
+22. **Kartičku jako vydanou (`participants.nfc_card_status = 'issued'`) označí jen zápis přes kartičku.** Trigger
+    `child_attendance_marks_nfc_issued` bere od 9. 12. 2026 jen účastníky s `method = 'NFC'`; ruční a zpětný zápis stav
+    nemění (dřív ano → dítě bez kartičky bylo vedené jako „má kartičku" a po skončení permanentky by mu běžela lhůta
+    na vrácení a záloha). Trigger páruje podle jména v rámci organizace, takže označí i duplicitní profil stejného jména.
 
 ---
 
