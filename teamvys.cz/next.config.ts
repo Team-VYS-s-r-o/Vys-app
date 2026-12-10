@@ -14,6 +14,25 @@ const nextConfig: NextConfig = {
   },
   async redirects() {
     return [
+      // Další domény Team VYS (koupené 10. 12. 2026) vedou na příslušnou sekci webu.
+      // utm_source ukáže ve Web Analytics, kolik lidí přišlo přes kterou doménu.
+      ...[
+        ['parkourtabory\\.cz', '/tabory?utm_source=parkourtabory.cz'],
+        ['parkourworkshopy\\.cz', '/workshopy?utm_source=parkourworkshopy.cz'],
+        ['parkourlekce\\.cz', '/krouzky?utm_source=parkourlekce.cz'],
+        ['parkourkruzky\\.sk', '/krouzky?utm_source=parkourkruzky.sk'],
+      ].map(([host, path]) => ({
+        source: '/:path*',
+        has: [{ type: 'host' as const, value: `(www\\.)?${host}` }],
+        destination: `https://www.teamvys.cz${path}`,
+        permanent: true,
+      })),
+      {
+        source: '/:path*',
+        has: [{ type: 'host' as const, value: '(www\\.)?teamvys\\.sk' }],
+        destination: 'https://www.teamvys.cz/:path*',
+        permanent: true,
+      },
       // Slugy měst se odvozují z názvu v adminu; tyhle tvary byly v první verzi.
       { source: '/parkour/brandys-nad-labem', destination: '/parkour/brandys', permanent: true },
       { source: '/parkour/praha-vrsovice', destination: '/parkour/vrsovice', permanent: true },
