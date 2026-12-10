@@ -252,6 +252,10 @@ načítání a chyba mají obal `CoordOverviewFrame`. Rozpis peněz kraje je ve 
 
 **Route guard** je v `app/_layout.tsx`: role se drží v AsyncStorage pod `vys.role`,
 nepřihlášený letí na `/sign-in`, neschválený trenér se odhlásí, špatná sekce → přesměrování.
+Přihlášeného z kořene `/` posílá na úvod role `app/index.tsx`. **Past:** `/sign-in` je kotva zásobníku
+(`unstable_settings.anchor`), takže je skrytě připojená i pod stránkou otevřenou přímou adresou. Její přesměrování
+„přihlášený jde dovnitř“ proto běží jen, když je vidět (`useIsFocused`). Do 10. 12. 2026 vracelo každé obnovení stránky
+a návrat z platby na úvod role. Tlačítka Odhlásit musí odhlásit a smazat roli dřív, než přepnou na `/sign-in`.
 Obejde se přes `EXPO_PUBLIC_DEV_BYPASS_AUTH` a `EXPO_PUBLIC_DEV_BYPASS_ROLE_GUARD`.
 
 **NFC:** `lib/nfc.native.ts` (iOS CoreNFC TAG session + Android `registerTagEvent`) a
