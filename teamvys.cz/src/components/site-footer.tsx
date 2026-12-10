@@ -4,6 +4,7 @@ import { GoogleReviewFooterLink } from '@/components/google-review';
 import Link from 'next/link';
 
 import { TeamVysLogo } from '@/components/brand/team-vys-logo';
+import { SocialIconLinks } from '@/components/social-links';
 import { contacts, phoneLines } from '@shared/content';
 
 import { loadCities } from '@/lib/cities';
@@ -73,6 +74,7 @@ export async function SiteFooter() {
           <div className="flex flex-col gap-3 sm:col-span-2 lg:col-span-1">
             <h3 className="mb-1 text-[13px] font-black uppercase text-brand-pink">Spojení</h3>
             <FooterContact icon={<Mail size={16} />} value={contacts.email} href={`mailto:${contacts.email}`} />
+            <SocialIconLinks />
             <p className="text-sm leading-6 text-white/[0.58]">
               Team VYS s.r.o.
               <br />

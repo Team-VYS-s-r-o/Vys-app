@@ -1,4 +1,4 @@
-import { ContactCompany, ContactLines, ContactMail } from '@/components/contact-sections';
+import { ContactCompany, ContactLines, ContactMail, ContactSocial } from '@/components/contact-sections';
 
 import { PageHero } from '@/components/page-hero';
 import { contacts, phoneLines } from '@shared/content';
@@ -6,11 +6,11 @@ import { contacts, phoneLines } from '@shared/content';
 export const metadata = {
   title: 'Kontakty',
   description:
-    'Kontakt na parkour klub Team VYS — telefony podle regionu, e-mail a fakturační údaje.',
+    'Kontakt na parkour klub Team VYS — telefony podle regionu, e-mail, sociální sítě a fakturační údaje.',
   alternates: { canonical: '/kontakty' },
   openGraph: {
     title: 'Kontakty · Team VYS',
-    description: 'Kontakt na parkour klub Team VYS — telefony podle regionu, e-mail a fakturační údaje.',
+    description: 'Kontakt na parkour klub Team VYS — telefony podle regionu, e-mail, sociální sítě a fakturační údaje.',
     url: '/kontakty',
     type: 'website',
     locale: 'cs_CZ',
@@ -49,6 +49,8 @@ export default function ContactsPage() {
       <ContactLines lines={phoneLines.map((line) => ({ number: line.number, label: line.label }))} />
 
       <ContactMail email={contacts.email} />
+
+      <ContactSocial />
 
       <ContactCompany
         rows={[

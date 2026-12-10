@@ -4,9 +4,13 @@ import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import { ArrowUpRight, Check } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 
+import { SocialIcon } from '@/components/social-links';
+import { socialProfiles } from '@/lib/social-profiles';
+
 /**
  * Sekce stránky Kontakty: tři velká čísla podle regionu (svítí to, u kterého
- * člověk zrovna je), e-mail přes celou šířku s kopírováním a tiché firemní údaje.
+ * člověk zrovna je), e-mail přes celou šířku s kopírováním, sociální sítě
+ * a tiché firemní údaje.
  */
 
 const EASE = [0.22, 1, 0.36, 1] as const;
@@ -216,6 +220,49 @@ export function ContactMail({ email }: { email: string }) {
           </div>
         </div>
       </motion.div>
+    </section>
+  );
+}
+
+/* ---------- sociální sítě ---------- */
+
+export function ContactSocial() {
+  const reduced = useReducedMotion();
+
+  return (
+    <section className="section-shell pb-14 md:pb-24">
+      <motion.h2
+        initial={reduced ? false : { opacity: 0, y: 24 }}
+        whileInView={{ opacity: 1, y: 0 }}
+        viewport={{ once: true, margin: '-60px' }}
+        transition={{ duration: 0.6, ease: EASE }}
+        className="text-2xl font-black tracking-tight text-white md:text-4xl"
+      >
+        Sleduj nás
+      </motion.h2>
+      <ul className="mt-6 flex flex-wrap gap-3 md:mt-8">
+        {socialProfiles.map((profile, i) => (
+          <motion.li
+            key={profile.network}
+            initial={reduced ? false : { opacity: 0, y: 16 }}
+            whileInView={{ opacity: 1, y: 0 }}
+            viewport={{ once: true, margin: '-40px' }}
+            transition={{ duration: 0.5, delay: i * 0.06, ease: EASE }}
+          >
+            <a
+              href={profile.href}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="group inline-flex h-12 items-center gap-2.5 whitespace-nowrap rounded-full border border-white/25 px-5 text-base font-black text-white transition-[border-color,background-color,transform] duration-200 hover:-translate-y-0.5 hover:border-white/60 hover:bg-white/[0.06] md:h-14 md:px-6"
+            >
+              <SocialIcon network={profile.network} size={18} className="text-brand-pink" />
+              {profile.label}
+              <span className="font-bold text-white/50">{profile.handle}</span>
+              <ArrowUpRight size={16} className="text-white/50 transition-transform group-hover:-translate-y-0.5 group-hover:translate-x-0.5" />
+            </a>
+          </motion.li>
+        ))}
+      </ul>
     </section>
   );
 }

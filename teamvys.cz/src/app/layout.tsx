@@ -5,6 +5,7 @@ import { SiteAnalytics } from '@/components/analytics';
 import { CookieConsent, ExitGuard } from '@/components/cookie-and-exit';
 import { SubscriptionBanner } from '@/components/subscription-banner';
 import { VercelAnalytics } from '@/components/vercel-analytics';
+import { socialProfiles } from '@/lib/social-profiles';
 
 import './globals.css';
 
@@ -103,6 +104,8 @@ const organizationJsonLd = {
   url: SITE_URL,
   logo: `${SITE_URL}/vys-logo-mark.png`,
   image: `${SITE_URL}/cats/parkour.png`,
+  // Profily na sociálních sítích — Google je tak spojí s webem (panel firmy ve výsledcích).
+  sameAs: socialProfiles.map((profile) => profile.href),
   description:
     'Parkour kroužky pro děti, příměstské tábory a jednorázové workshopy s youtuberem pod vedením certifikovaných trenérů.',
   email: 'info@teamvys.cz',
