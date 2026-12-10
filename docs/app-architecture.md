@@ -422,6 +422,12 @@ kartičky. `teamvys_update_nfc_settings()` / `teamvys_update_org_name()` — zá
 | Web appka | `cd ~/Desktop/vys-aplikace && npm run deploy:web` | `vys-expo-web-export` |
 | Store buildy | `npx eas-cli@latest build --platform all --profile production --non-interactive --auto-submit-with-profile alpha --no-wait` (Node 22+) | — |
 
+**Domény, které jen přesměrovávají** (koupené 10. 12. 2026 u WEDOSu, DNS míří na Vercel): parkourtabory.cz → `/tabory`,
+parkourworkshopy.cz → `/workshopy`, parkourlekce.cz a parkourkruzky.sk → `/krouzky`, teamvys.sk → teamvys.cz (cesta zůstává).
+Řeší je pravidla `has: host` v `teamvys.cz/next.config.ts` (s `utm_source=<doména>`), domény visí na projektu `vys-web`.
+aplikaciavys.sk → www.aplikacevys.cz je doménový redirect v projektu `aplikacevys-web`. Nová doména = připojit k projektu
+(i s www) + u WEDOSu záznamy A a CNAME podle Vercel `get_domain_config`; detail v paměti `reference_domeny.md`.
+
 Web appka má veřejnou URL **`https://app.aplikacevys.cz`**. Odkazy nehardcodovat —
 používat `lib/app-urls.ts` (`webAppUrl()`), jinak uživatel po návratu z Stripe přijde o session.
 
