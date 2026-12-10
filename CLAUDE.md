@@ -8,6 +8,7 @@ Admin web běží z **`/Users/davidkropac/Desktop/aplikacevys.cz`** (aplikacevys
 - Uživatel (David) je Čech — **vždy odpovídat česky**.
 - Commit, push, build i deploy dělat rovnou bez ptaní (stálé svolení).
 - E-maily lidem NEPOSÍLAT — David chce hotové texty, posílá si je sám.
+  **Výjimka (David 10. 12. 2026):** chat **Mailingy** odpovědi rodičům a zájemcům o kroužky (info@teamvys.cz) odesílá sám, nenechává je v konceptech. Postup a pasti: paměť `reference_mailing_odpovedi_rodicum.md`.
 
 ## Deploy serveru — POZOR
 Vercel projekt `server` (prj_10j4ed9mkGUeYVMTiC2fVjqOds9b) má root-directory = `server`.
