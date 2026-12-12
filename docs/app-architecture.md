@@ -522,6 +522,15 @@ git -c credential.helper= -c "http.https://github.com/.extraheader=Authorization
   obchodní podmínky, GDPR, store listing) i ve 3 řádcích `participants.last_name`.
   **Výjimka, která zůstat musí: `"slug": "TeamVYS"` v `vys-aplikace/app.json`** — identifikátor
   Expo/EAS projektu, změna rozbije buildy. Historické migrace se nepřepisují.
+- **E-maily nesou značku organizace (od 12. 12. 2026).** `emailBrandForOrg(orgId)` v `server/server.js`
+  vrací značku: Team VYS má svou natvrdo (`VYS_EMAIL_BRAND`, HTML se nesmí změnit), cizí klub dostane
+  `organizations.name` + `contact_email` (cache 5 min; při chybě neutrální značka, nikdy Team VYS).
+  `brandEmailHtml({ …, brand })` ji dá do hlavičky, podpisu a patičky („Odesláno přes aplikacevys.cz"),
+  `emailSenderFor(brand)` nastaví jméno odesílatele na název klubu (adresa zůstává naše `SMTP_FROM`)
+  a `replyTo` na kontakt klubu. **Nový e-mail = vždy předat `brand` a `...emailSenderFor(brand)`**,
+  jinak cizímu klubu odejde pod Team VYS. Záměrně pod Team VYS zůstává: dárkové poukazy (jen VYS),
+  e-maily platformy správcům organizací (schválení, konec zkušební doby) a auth e-maily ze Supabase
+  (společné pro všechny organizace, viz další bod).
 - **Šablony Supabase Auth e-mailů pořád říkají „TeamVYS".** Předmět „Obnova hesla TeamVYS" nejde
   z kódu — žije v Supabase dashboardu (Authentication → Emails). Opravit ručně.
 - **Fallback příjmení při registraci bez příjmení je název firmy.** Trigger
@@ -571,7 +580,7 @@ git -c credential.helper= -c "http.https://github.com/.extraheader=Authorization
 - **Podpis zapisuje jen server:** `POST /api/course-documents/sign` (`requireParentOrAdmin` + `assertParticipantAccessible`). Ukládá do `course_documents` navíc `signed_by_profile_id`, `signed_by_role` (parent / participant / **admin = zapsáno za rodiče**), `signed_at`, `signed_ip`, `signed_user_agent`, `template_snapshot` (celá šablona, jak ji rodič viděl), `template_version` (sha256 + updated_at), `legal_version`, `app_version`. Nahraný sken jde stejným endpointem (`scan: {path, filename}`), soubor se nahrává do storage z klienta.
 - **Verzování:** podepsaný řádek se nikdy nepřepisuje. Nový podpis téhož slotu = nový řádek `version+1` (id s příponou `-v<N>`), starý dostane `superseded_by`. Čtení aktuálního stavu vždy filtrovat `superseded_by is null` (appka, admin, `assertRequiredDocumentsSigned`, vstupenka).
 - **RLS** `course_documents parent write`: rodič z klienta nesmí vkládat/měnit řádky se `status='signed'` (čtení přes `scoped read` zůstává). Migrace `20261119120000_course_documents_signature_provenance.sql`.
-- Po podpisu jde rodiči automatický e-mail (SMTP přes `paymentEmailer`, jen Team VYS org) se zněním dokumentu, hodnotami a časem podpisu.
+- Po podpisu jde rodiči automatický e-mail (SMTP přes `paymentEmailer`, od 12. 12. 2026 všem organizacím pod jejich značkou) se zněním dokumentu, hodnotami a časem podpisu.
 - Admin (aplikacevys.cz, sekce dokumentů) ukazuje u podepsaného řádku kdo · kdy přesně · roli · verzi · IP a náhled „Znění dokumentu v okamžiku podpisu“ ze snapshotu.
 
 ## Dokumenty u produktu (od 7. 12. 2026 i ve formuláři Přidat produkt)

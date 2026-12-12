@@ -876,9 +876,51 @@ function ticketUrl(purchaseId) {
   return `${serverPublicUrl}/api/ticket/${encodeURIComponent(purchaseId)}?t=${ticketToken(purchaseId)}`;
 }
 
+// ─── Značka e-mailů podle organizace ─────────────────────────────────────────
+// Team VYS má svou značku natvrdo (výstup se nesmí změnit). Cizí organizace
+// dostane v hlavičce, podpisu i patičce svůj název a kontakt z `organizations`,
+// jako odesílatel se ukáže její název a odpověď jde na její kontaktní e-mail.
+const VYS_EMAIL_BRAND = Object.freeze({ isVys: true, name: 'Team VYS s.r.o.', shortName: 'Team VYS', contactEmail: 'info@teamvys.cz' });
+const NEUTRAL_EMAIL_BRAND = Object.freeze({ isVys: false, name: 'Váš klub', shortName: 'klubu', contactEmail: null });
+const emailBrandCache = new Map(); // orgId → { brand, at }
+const EMAIL_BRAND_TTL_MS = 5 * 60 * 1000;
+
+async function emailBrandForOrg(orgId) {
+  const id = orgId ? String(orgId) : VYS_ORG_ID;
+  if (id === VYS_ORG_ID) return VYS_EMAIL_BRAND;
+  const cached = emailBrandCache.get(id);
+  if (cached && Date.now() - cached.at < EMAIL_BRAND_TTL_MS) return cached.brand;
+  try {
+    const { data, error } = await supabase.from('organizations').select('name,contact_email').eq('id', id).maybeSingle();
+    if (error) throw error;
+    const name = optionalString(data?.name);
+    if (!name) return NEUTRAL_EMAIL_BRAND;
+    const brand = Object.freeze({ isVys: false, name, shortName: name, contactEmail: normalizedEmail(data?.contact_email) });
+    emailBrandCache.set(id, { brand, at: Date.now() });
+    return brand;
+  } catch (brandError) {
+    // Cizí klub nesmí nikdy dostat e-mail podepsaný Team VYS — radši neutrální.
+    console.error(`Email brand lookup failed for org ${id}:`, brandError?.message || brandError);
+    return NEUTRAL_EMAIL_BRAND;
+  }
+}
+
+/** Odesílatel: Team VYS beze změny; cizí klub = jeho název + naše adresa, odpověď na jeho kontakt. */
+function emailSenderFor(brand) {
+  if (!brand || brand.isVys) return { from: smtpFrom };
+  const address = (/<([^>]+)>/.exec(smtpFrom || '')?.[1] || smtpFrom || '').trim();
+  const sender = { from: { name: brand.name, address } };
+  if (brand.contactEmail) sender.replyTo = brand.contactEmail;
+  return sender;
+}
+
 // Jednotný profesionální vzhled transakčních e-mailů Team VYS (platby, refundace).
 // heading/intro/outro jsou naše texty (ne uživatelský vstup), rows se escapují.
-function brandEmailHtml({ heading, intro, rows = [], extraHtml = '', outro = 'Děkujeme, že jste s námi.' }) {
+function brandEmailHtml({ heading, intro, rows = [], extraHtml = '', outro = 'Děkujeme, že jste s námi.', brand = VYS_EMAIL_BRAND }) {
+  const brandName = escapeHtml(brand.name);
+  const footerHtml = brand.isVys
+    ? `Team VYS s.r.o. · <a href="mailto:info@teamvys.cz" style="color:#8B86A0">info@teamvys.cz</a> · <a href="https://teamvys.cz" style="color:#8B86A0">teamvys.cz</a>`
+    : `${brandName}${brand.contactEmail ? ` · <a href="mailto:${escapeHtml(brand.contactEmail)}" style="color:#8B86A0">${escapeHtml(brand.contactEmail)}</a>` : ''}<br/>Odesláno přes <a href="https://www.aplikacevys.cz" style="color:#8B86A0">aplikacevys.cz</a>`;
   const rowsHtml = rows
     .filter(Boolean)
     .map(([label, value]) => `<tr><td style="padding:6px 16px 6px 0;font-weight:700;color:#140E26;white-space:nowrap;vertical-align:top">${escapeHtml(label)}</td><td style="padding:6px 0;color:#3F3A52">${escapeHtml(String(value))}</td></tr>`)
@@ -886,7 +928,7 @@ function brandEmailHtml({ heading, intro, rows = [], extraHtml = '', outro = 'D�
   return `<!doctype html><html><body style="margin:0;padding:0;background:#F6F4FB;font-family:-apple-system,'Segoe UI',Roboto,Arial,sans-serif">
   <div style="max-width:560px;margin:0 auto;padding:32px 16px">
     <div style="background:#140E26;border-radius:18px 18px 0 0;padding:22px 28px">
-      <span style="color:#ffffff;font-size:18px;font-weight:800;letter-spacing:0.02em">Team VYS s.r.o.</span>
+      <span style="color:#ffffff;font-size:18px;font-weight:800;letter-spacing:0.02em">${brandName}</span>
       <span style="color:#F12BB3;font-size:18px;font-weight:800"> ·</span>
     </div>
     <div style="background:#ffffff;border-radius:0 0 18px 18px;padding:28px;border:1px solid rgba(20,14,38,0.08);border-top:none">
@@ -894,9 +936,9 @@ function brandEmailHtml({ heading, intro, rows = [], extraHtml = '', outro = 'D�
       <p style="margin:0 0 16px;font-size:15px;line-height:1.6;color:#3F3A52">${intro}</p>
       ${rowsHtml ? `<table style="border-collapse:collapse;font-size:14px;margin:4px 0 16px;width:100%">${rowsHtml}</table>` : ''}
       ${extraHtml}
-      <p style="margin:16px 0 0;font-size:15px;line-height:1.6;color:#3F3A52">${outro}<br/><b>Team VYS s.r.o.</b></p>
+      <p style="margin:16px 0 0;font-size:15px;line-height:1.6;color:#3F3A52">${outro}<br/><b>${brandName}</b></p>
     </div>
-    <p style="text-align:center;color:#8B86A0;font-size:12px;line-height:1.6;margin:16px 0 0">Team VYS s.r.o. · <a href="mailto:info@teamvys.cz" style="color:#8B86A0">info@teamvys.cz</a> · <a href="https://teamvys.cz" style="color:#8B86A0">teamvys.cz</a></p>
+    <p style="text-align:center;color:#8B86A0;font-size:12px;line-height:1.6;margin:16px 0 0">${footerHtml}</p>
   </div></body></html>`;
 }
 
@@ -910,14 +952,15 @@ async function sendPaymentConfirmationEmail(purchase, fallbackEmail) {
     return;
   }
 
+  const brand = await emailBrandForOrg(purchase.org_id);
   const isWorkshop = normalizeActivityType(purchase.type) === 'Workshop';
   const subject = isWorkshop
     ? `Vstupenka na workshop — ${purchase.title}`
-    : `Potvrzení platby Team VYS - ${purchase.title}`;
+    : `Potvrzení platby ${brand.shortName} - ${purchase.title}`;
   const lines = [
     'Dobrý den,',
     '',
-    'potvrzujeme přijetí platby v rodičovském portálu Team VYS.',
+    `potvrzujeme přijetí platby v rodičovském portálu ${brand.shortName}.`,
     '',
     `Produkt: ${purchase.title}`,
     `Účastník: ${purchase.participant_name}`,
@@ -926,7 +969,7 @@ async function sendPaymentConfirmationEmail(purchase, fallbackEmail) {
     purchase.event_date ? `Termín: ${purchase.event_date}` : null,
     ...(isWorkshop ? ['', `Vstupenka s QR kódem: ${ticketUrl(purchase.id)}`, 'QR kód z přílohy ukažte u vstupu — po načtení zobrazí jméno, datum narození, stav platby i podepsané dokumenty.'] : []),
     '',
-    'Děkujeme, Team VYS s.r.o.',
+    `Děkujeme, ${brand.name}`,
   ].filter(Boolean);
 
   let attachments;
@@ -942,14 +985,15 @@ async function sendPaymentConfirmationEmail(purchase, fallbackEmail) {
   }
 
   await emailer.sendMail({
-    from: smtpFrom,
+    ...emailSenderFor(brand),
     to,
     subject,
     text: lines.join('\n'),
     attachments,
     html: brandEmailHtml({
+      brand,
       heading: isWorkshop ? 'Vstupenka na workshop 🎟️' : 'Platba přijata ✅',
-      intro: 'potvrzujeme přijetí platby v rodičovském portálu Team VYS. Níže posíláme rekapitulaci.',
+      intro: `potvrzujeme přijetí platby v rodičovském portálu ${escapeHtml(brand.shortName)}. Níže posíláme rekapitulaci.`,
       rows: [
         ['Produkt', purchase.title],
         ['Účastník', purchase.participant_name],
@@ -982,6 +1026,7 @@ async function sendRefundConfirmationEmail(purchase, fallbackEmail) {
     return;
   }
 
+  const brand = await emailBrandForOrg(purchase.org_id);
   const amountLabel = purchase.price_label || (purchase.amount ? `${purchase.amount} Kč` : null);
   const rows = [
     ['Produkt', purchase.title],
@@ -995,22 +1040,24 @@ async function sendRefundConfirmationEmail(purchase, fallbackEmail) {
     'potvrzujeme vrácení platby. Peníze odešly zpět na kartu, kterou jste platili — na výpisu se objeví obvykle do 5–10 pracovních dnů.',
     '',
     ...rows.filter(Boolean).map(([label, value]) => `${label}: ${value}`),
+    ...(brand.contactEmail ? ['', `Pokud máte jakýkoli dotaz, napište nám na ${brand.contactEmail}.`] : []),
     '',
-    'Pokud máte jakýkoli dotaz, napište nám na info@teamvys.cz.',
-    '',
-    'Děkujeme, Team VYS s.r.o.',
+    `Děkujeme, ${brand.name}`,
   ];
 
   await emailer.sendMail({
-    from: smtpFrom,
+    ...emailSenderFor(brand),
     to,
     subject: `Potvrzení o vrácení platby — ${purchase.title}`,
     text: lines.join('\n'),
     html: brandEmailHtml({
+      brand,
       heading: 'Platba vrácena ↩️',
       intro: 'potvrzujeme vrácení platby. Peníze odešly zpět na kartu, kterou jste platili — na výpisu se objeví obvykle do 5–10 pracovních dnů.',
       rows,
-      extraHtml: '<p style="margin:0;font-size:14px;line-height:1.6;color:#3F3A52">Pokud máte jakýkoli dotaz, napište nám na <a href="mailto:info@teamvys.cz" style="color:#F12BB3;font-weight:700">info@teamvys.cz</a>.</p>',
+      extraHtml: brand.contactEmail
+        ? `<p style="margin:0;font-size:14px;line-height:1.6;color:#3F3A52">Pokud máte jakýkoli dotaz, napište nám na <a href="mailto:${escapeHtml(brand.contactEmail)}" style="color:#F12BB3;font-weight:700">${escapeHtml(brand.contactEmail)}</a>.</p>`
+        : '',
     }),
   });
 }
@@ -1047,7 +1094,9 @@ async function notifyAdminsAboutRefund(purchase) {
     ? await supabase.from('app_profiles').select('name,email').eq('id', purchase.parent_profile_id).maybeSingle()
     : { data: null };
 
+  const brand = await emailBrandForOrg(orgId);
   const html = brandEmailHtml({
+    brand,
     heading: 'Storno / refundace nákupu ⚠️',
     intro: 'Právě proběhlo storno nákupu a rodiči odešlo potvrzení o vrácení peněz.',
     rows: [
@@ -1061,7 +1110,7 @@ async function notifyAdminsAboutRefund(purchase) {
     outro: 'Detail najdeš v adminu v sekci Platby.',
   });
   await emailer.sendMail({
-    from: smtpFrom,
+    ...emailSenderFor(brand),
     to: recipients,
     subject: `⚠️ Storno: ${purchase.title || 'nákup'} — ${purchase.participant_name || ''}`,
     html,
@@ -1069,7 +1118,7 @@ async function notifyAdminsAboutRefund(purchase) {
 }
 
 // Sends a coach an e-mail once their account is approved by an org admin.
-async function sendCoachApprovalEmail(to, coachName, orgName) {
+async function sendCoachApprovalEmail(to, coachName, orgName, orgId) {
   if (!to) return;
   const emailer = paymentEmailer();
   if (!emailer) {
@@ -1077,7 +1126,9 @@ async function sendCoachApprovalEmail(to, coachName, orgName) {
     return;
   }
 
-  const org = orgName || 'Team VYS';
+  const brand = await emailBrandForOrg(orgId);
+  const org = orgName || brand.shortName;
+  const appLabel = brand.isVys ? 'aplikaci Team VYS' : 'aplikaci na app.aplikacevys.cz';
   const subject = `Trenérský účet schválen — ${org}`;
   const lines = [
     `Dobrý den${coachName ? ` ${coachName}` : ''},`,
@@ -1085,26 +1136,26 @@ async function sendCoachApprovalEmail(to, coachName, orgName) {
     `váš trenérský účet u organizace ${org} byl schválen.`,
     'Nyní se můžete přihlásit do aplikace a začít trénovat.',
     '',
-    'Přihlášení: otevřete aplikaci Team VYS a přihlaste se svým e-mailem a heslem.',
+    `Přihlášení: otevřete ${appLabel} a přihlaste se svým e-mailem a heslem.`,
     '',
     `Děkujeme, ${org}`,
   ];
 
   await emailer.sendMail({
-    from: smtpFrom,
+    ...emailSenderFor(brand),
     to,
     subject,
     text: lines.join('\n'),
     html: `<p>Dobrý den${coachName ? ` ${escapeHtml(coachName)}` : ''},</p>`
       + `<p>váš trenérský účet u organizace <strong>${escapeHtml(org)}</strong> byl schválen.</p>`
-      + `<p>Nyní se můžete přihlásit do aplikace a začít trénovat — otevřete aplikaci Team VYS a přihlaste se svým e-mailem a heslem.</p>`
+      + `<p>Nyní se můžete přihlásit do aplikace a začít trénovat — otevřete ${appLabel} a přihlaste se svým e-mailem a heslem.</p>`
       + `<p>Děkujeme,<br>${escapeHtml(org)}</p>`,
   });
 }
 
-async function safelySendCoachApprovalEmail(to, coachName, orgName) {
+async function safelySendCoachApprovalEmail(to, coachName, orgName, orgId) {
   try {
-    await sendCoachApprovalEmail(to, coachName, orgName);
+    await sendCoachApprovalEmail(to, coachName, orgName, orgId);
   } catch (error) {
     console.error(`Coach approval email failed for ${to || 'unknown coach'}:`, error);
   }
@@ -1113,7 +1164,7 @@ async function safelySendCoachApprovalEmail(to, coachName, orgName) {
 // Nudges a coach to finish Stripe onboarding. Deliberately does NOT carry the
 // account link: those expire in minutes, so the coach starts a fresh one from
 // the app instead.
-async function sendCoachStripeOnboardingEmail(to, coachName, orgName) {
+async function sendCoachStripeOnboardingEmail(to, coachName, orgName, orgId) {
   if (!to) return;
   const emailer = paymentEmailer();
   if (!emailer) {
@@ -1121,7 +1172,9 @@ async function sendCoachStripeOnboardingEmail(to, coachName, orgName) {
     return;
   }
 
-  const org = orgName || 'Team VYS';
+  const brand = await emailBrandForOrg(orgId);
+  const org = orgName || brand.shortName;
+  const appLabel = brand.isVys ? 'aplikaci Team VYS' : 'aplikaci na app.aplikacevys.cz';
   const subject = `Nastavte si výplaty — ${org}`;
   const lines = [
     `Dobrý den${coachName ? ` ${coachName}` : ''},`,
@@ -1129,7 +1182,7 @@ async function sendCoachStripeOnboardingEmail(to, coachName, orgName) {
     `abychom vám mohli posílat výplaty, potřebujeme od vás propojení s platební bránou Stripe.`,
     '',
     'Co udělat (zabere to pár minut):',
-    '1. Otevřete aplikaci Team VYS a přihlaste se.',
+    `1. Otevřete ${appLabel} a přihlaste se.`,
     '2. Dole vpravo klepněte na Profil.',
     '3. Najděte kartu „Výplaty přes Stripe" a klepněte na „Nastavit výplaty".',
     '4. Otevře se stránka Stripe — vyplňte své údaje a číslo bankovního účtu.',
@@ -1141,14 +1194,14 @@ async function sendCoachStripeOnboardingEmail(to, coachName, orgName) {
   ];
 
   await emailer.sendMail({
-    from: smtpFrom,
+    ...emailSenderFor(brand),
     to,
     subject,
     text: lines.join('\n'),
     html: `<p>Dobrý den${coachName ? ` ${escapeHtml(coachName)}` : ''},</p>`
       + `<p>abychom vám mohli posílat výplaty, potřebujeme od vás propojení s platební bránou <strong>Stripe</strong>.</p>`
       + `<p><strong>Co udělat</strong> (zabere to pár minut):</p>`
-      + `<ol><li>Otevřete aplikaci Team VYS a přihlaste se.</li>`
+      + `<ol><li>Otevřete ${appLabel} a přihlaste se.</li>`
       + `<li>Dole vpravo klepněte na <strong>Profil</strong>.</li>`
       + `<li>Najděte kartu <strong>„Výplaty přes Stripe"</strong> a klepněte na <strong>„Nastavit výplaty"</strong>.</li>`
       + `<li>Otevře se stránka Stripe — vyplňte své údaje a číslo bankovního účtu.</li></ol>`
@@ -1157,9 +1210,9 @@ async function sendCoachStripeOnboardingEmail(to, coachName, orgName) {
   });
 }
 
-async function safelySendCoachStripeOnboardingEmail(to, coachName, orgName) {
+async function safelySendCoachStripeOnboardingEmail(to, coachName, orgName, orgId) {
   try {
-    await sendCoachStripeOnboardingEmail(to, coachName, orgName);
+    await sendCoachStripeOnboardingEmail(to, coachName, orgName, orgId);
   } catch (error) {
     console.error(`Coach Stripe onboarding email failed for ${to || 'unknown coach'}:`, error);
   }
@@ -4196,7 +4249,9 @@ app.post('/api/notifications/forgot-card', asyncRoute(async (request, response) 
     ? `<p style="margin:0 0 16px;font-size:15px;line-height:1.6;color:#3F3A52">A vyplatí se to i ${escapeHtml(participantName)}: ${escapeHtml(motivationBits.join(' a '))}.</p>`
     : '';
 
+  const brand = await emailBrandForOrg(orgId);
   const html = brandEmailHtml({
+    brand,
     heading: 'NFC kartička zůstala doma 🪪',
     intro: `<b>${escapeHtml(participantName)}</b> dnes přišel/přišla na trénink bez NFC kartičky, docházku jsme proto zapsali ručně. Prosíme, přibalte ji příště s sebou — pípnutí na začátku tréninku nám docházku hodně urychlí.`,
     rows: [
@@ -4208,7 +4263,7 @@ app.post('/api/notifications/forgot-card', asyncRoute(async (request, response) 
   });
 
   try {
-    await emailer.sendMail({ from: smtpFrom, to, subject: `${participantName} dnes zapomněl(a) NFC kartičku`, html });
+    await emailer.sendMail({ ...emailSenderFor(brand), to, subject: `${participantName} dnes zapomněl(a) NFC kartičku`, html });
     response.json({ ok: true, sent: true });
   } catch (mailError) {
     console.error('Forgot-card email failed:', mailError?.message || mailError);
@@ -4281,7 +4336,9 @@ app.post('/api/notifications/nfc-bonus-entry', asyncRoute(async (request, respon
     return;
   }
 
+  const brand = await emailBrandForOrg(orgId);
   const html = brandEmailHtml({
+    brand,
     heading: 'Vstup zdarma za vzornou kartičku 🎉',
     intro: `<b>${escapeHtml(participantName)}</b> odchodil(a) celou permanentku a pokaždé měl(a) s sebou NFC kartičku. Jako poděkování jsme na permanentku přidali <b>jeden vstup zdarma</b>.`,
     rows: [
@@ -4293,7 +4350,7 @@ app.post('/api/notifications/nfc-bonus-entry', asyncRoute(async (request, respon
   });
 
   try {
-    await emailer.sendMail({ from: smtpFrom, to, subject: `🎉 ${participantName} má vstup zdarma za NFC kartičku`, html });
+    await emailer.sendMail({ ...emailSenderFor(brand), to, subject: `🎉 ${participantName} má vstup zdarma za NFC kartičku`, html });
     response.json({ ok: true, sent: true });
   } catch (mailError) {
     console.error('NFC bonus email failed:', mailError?.message || mailError);
@@ -4357,12 +4414,14 @@ app.post('/api/notifications/trick-learned', asyncRoute(async (request, response
     return;
   }
 
+  const brand = await emailBrandForOrg(participant.org_id);
   const html = brandEmailHtml({
+    brand,
     heading: `${participantName} zvládl(a) nový trik! 🎉`,
     intro: `Máme radost — <b>${participantName}</b> dnes na tréninku předvedl(a) trenérovi nový trik a ten mu ho oficiálně uznal.`,
     rows: [
       ['Trik', trickTitle],
-      ['Kde', participant.active_course || 'Trénink Team VYS'],
+      ['Kde', participant.active_course || `Trénink ${brand.shortName}`],
       ['Kdy', createdAtText],
     ],
     extraHtml: '<p style="margin:0 0 16px;font-size:15px;line-height:1.6;color:#3F3A52">Celý skill tree, nasbírané XP a pokrok najdete v aplikaci v sekci <b>Triky</b>.</p>',
@@ -4371,7 +4430,7 @@ app.post('/api/notifications/trick-learned', asyncRoute(async (request, response
 
   try {
     await emailer.sendMail({
-      from: smtpFrom,
+      ...emailSenderFor(brand),
       to,
       subject: `🎉 ${participantName} se naučil(a) nový trik — ${trickTitle}`,
       html,
@@ -6058,7 +6117,7 @@ app.get('/api/ticket/:purchaseId', asyncRoute(async (request, response) => {
 
   const { data: purchase, error } = await supabase
     .from('parent_purchases')
-    .select('id,product_id,participant_id,participant_name,type,title,amount,price_label,place,status,paid_at,event_date')
+    .select('id,product_id,participant_id,participant_name,type,title,amount,price_label,place,status,paid_at,event_date,org_id')
     .eq('id', purchaseId)
     .maybeSingle();
   if (error) throw error;
@@ -6067,6 +6126,7 @@ app.get('/api/ticket/:purchaseId', asyncRoute(async (request, response) => {
     return;
   }
 
+  const ticketBrand = await emailBrandForOrg(purchase.org_id);
   const [participantRes, passRes, docsRes] = await Promise.all([
     purchase.participant_id
       ? supabase.from('participants').select('first_name,last_name,date_of_birth,parent_name,parent_phone').eq('id', purchase.participant_id).maybeSingle()
@@ -6097,7 +6157,7 @@ app.get('/api/ticket/:purchaseId', asyncRoute(async (request, response) => {
 <body style="margin:0;background:#F6F4FB;font-family:-apple-system,'Segoe UI',Roboto,sans-serif;color:#1F1B2E">
 <div style="max-width:430px;margin:0 auto;padding:20px 16px 40px">
   <div style="background:linear-gradient(135deg,#7C3AED,#C026D3);border-radius:20px;padding:20px;color:#fff">
-    <p style="margin:0;font-size:11px;letter-spacing:2px;font-weight:800;opacity:.85">TEAM VYS · VSTUPENKA</p>
+    <p style="margin:0;font-size:11px;letter-spacing:2px;font-weight:800;opacity:.85">${escapeHtml(ticketBrand.shortName.toUpperCase())} · VSTUPENKA</p>
     <h1 style="margin:6px 0 4px;font-size:20px">${escapeHtml(purchase.title)}</h1>
     <p style="margin:0;font-size:14px;opacity:.9">${escapeHtml(purchase.place)}${purchase.event_date ? ` · ${escapeHtml(purchase.event_date)}` : ''}</p>
     <div style="margin-top:12px;display:inline-block;background:${paid ? '#0E9F6E' : '#D97706'};border-radius:999px;padding:6px 14px;font-weight:800;font-size:13px">${paid ? '✓ ZAPLACENO' : escapeHtml(purchase.status || 'Nezaplaceno')}</div>
@@ -6116,7 +6176,7 @@ app.get('/api/ticket/:purchaseId', asyncRoute(async (request, response) => {
     <h2 style="margin:0 0 4px;font-size:15px">Dokumenty</h2>
     ${docsHtml}
   </div>
-  <p style="text-align:center;color:#6B6580;font-size:12px;margin-top:18px">Team VYS · teamvys.cz</p>
+  <p style="text-align:center;color:#6B6580;font-size:12px;margin-top:18px">${ticketBrand.isVys ? 'Team VYS · teamvys.cz' : `${escapeHtml(ticketBrand.name)} · aplikacevys.cz`}</p>
 </div>
 </body></html>`);
 }));
@@ -6247,7 +6307,7 @@ function formatSignedValue(field, value) {
 
 // Automatické potvrzení rodiči: text dokumentu, vyplněné hodnoty a čas podpisu.
 // Jen pro Team VYS (branding e-mailu); cizí organizace mají potvrzení v aplikaci.
-async function sendDocumentSignedEmail({ to, document, product, participantName, parentName, signedAt, mode, snapshot, payload, signedByRole }) {
+async function sendDocumentSignedEmail({ to, document, product, participantName, parentName, signedAt, mode, snapshot, payload, signedByRole, orgId }) {
   if (!to) return false;
   const emailer = paymentEmailer();
   if (!emailer) {
@@ -6255,6 +6315,7 @@ async function sendDocumentSignedEmail({ to, document, product, participantName,
     return false;
   }
 
+  const brand = await emailBrandForOrg(orgId || product?.org_id);
   const when = `${pragueDateTimeText(signedAt)} (Europe/Prague)`;
   const how = mode === 'scan' ? 'nahraný podepsaný dokument (sken)' : 'elektronicky v aplikaci';
   const who = signedByRole === 'admin' ? `${parentName} (zapsal administrátor organizace)` : parentName;
@@ -6293,14 +6354,15 @@ async function sendDocumentSignedEmail({ to, document, product, participantName,
       </table>
     </div>`;
   }
-  textLines.push('', 'Tento e-mail je automatické potvrzení a slouží jako doklad o podpisu. Uschovejte si ho prosím.', '', 'Děkujeme, Team VYS s.r.o.');
+  textLines.push('', 'Tento e-mail je automatické potvrzení a slouží jako doklad o podpisu. Uschovejte si ho prosím.', '', `Děkujeme, ${brand.name}`);
 
   await emailer.sendMail({
-    from: smtpFrom,
+    ...emailSenderFor(brand),
     to,
     subject: `Potvrzení podpisu — ${document.title}`,
     text: textLines.join('\n'),
     html: brandEmailHtml({
+      brand,
       heading: 'Dokument podepsán ✍️',
       intro: `potvrzujeme, že byl podepsán dokument <b>${escapeHtml(document.title)}</b>. Tento e-mail je automatické potvrzení a slouží jako doklad o podpisu.`,
       rows: [
@@ -6516,8 +6578,9 @@ app.post('/api/course-documents/sign', asyncRoute(async (request, response) => {
     console.error(`Health sync from document ${document.id} failed:`, error);
   }
 
+  // Potvrzení podpisu jde všem organizacím (dřív jen Team VYS — šablona nesla jeho značku).
   let emailed = false;
-  if (String(orgId) === VYS_ORG_ID) {
+  {
     try {
       const recipientProfileId = participant?.parent_profile_id || (actor.role !== 'admin' ? actor.id : null);
       const to = await profileReceiptEmail(recipientProfileId, actor.role !== 'admin' ? actor.email : null);
@@ -6532,6 +6595,7 @@ app.post('/api/course-documents/sign', asyncRoute(async (request, response) => {
         snapshot: templateSnapshot,
         payload,
         signedByRole: actor.role,
+        orgId,
       });
     } catch (error) {
       console.error(`Document signature email failed for ${document.id}:`, error);
@@ -6693,7 +6757,7 @@ app.post('/api/admin/broadcasts', asyncRoute(async (request, response) => {
   // k zavřené tělocvičně). Volitelně proto zpráva odejde i e-mailem.
   let emailed = 0;
   if (request.body.sendEmail === true) {
-    emailed = await emailBroadcastToParents(parentProfileIds, title, body);
+    emailed = await emailBroadcastToParents(parentProfileIds, title, body, orgId);
   }
 
   // SMS jen na výslovné přání (stojí peníze) a jen se zapojenou bránou.
@@ -6974,7 +7038,7 @@ app.post('/api/lead-sms/flush', asyncRoute(async (request, response) => {
   response.json({ sent, failed, remaining: remaining || 0, credit: await bulkgateCreditInfo() });
 }));
 
-async function emailBroadcastToParents(parentProfileIds, title, body) {
+async function emailBroadcastToParents(parentProfileIds, title, body, orgId) {
   const emailer = paymentEmailer();
   if (!emailer || parentProfileIds.length === 0) return 0;
   const { data: profiles, error } = await supabase
@@ -6985,7 +7049,9 @@ async function emailBroadcastToParents(parentProfileIds, title, body) {
   const recipients = Array.from(new Set((profiles || []).map((row) => row.email).filter(Boolean)));
   if (recipients.length === 0) return 0;
 
+  const brand = await emailBrandForOrg(orgId);
   const html = brandEmailHtml({
+    brand,
     heading: title,
     intro: escapeHtml(body).replace(/\n/g, '<br/>'),
     rows: [],
@@ -7001,7 +7067,7 @@ async function emailBroadcastToParents(parentProfileIds, title, body) {
   const sendTo = async (address) => {
     for (let attempt = 1; attempt <= 3; attempt += 1) {
       try {
-        await emailer.sendMail({ from: smtpFrom, to: address, subject: title, html });
+        await emailer.sendMail({ ...emailSenderFor(brand), to: address, subject: title, html });
         return true;
       } catch (mailError) {
         const message = String(mailError?.message || mailError);
@@ -7055,7 +7121,7 @@ app.post('/api/admin/broadcasts/:id/resend-email', asyncRoute(async (request, re
   const targetIds = requested && requested.length > 0 ? allIds.filter((id) => requested.includes(id)) : allIds;
   if (targetIds.length === 0) throw httpError('Žádný z vybraných rodičů není příjemcem této zprávy.', 400);
 
-  const sent = await emailBroadcastToParents(targetIds, broadcast.title, broadcast.body);
+  const sent = await emailBroadcastToParents(targetIds, broadcast.title, broadcast.body, orgId);
   response.json({ ok: true, requested: targetIds.length, emailSent: sent });
 }));
 
@@ -7872,7 +7938,7 @@ app.post('/api/admin/coaches/:coachId/notify-approved', asyncRoute(async (reques
     .eq('id', orgId)
     .maybeSingle();
 
-  await safelySendCoachApprovalEmail(to, coachName, org?.name);
+  await safelySendCoachApprovalEmail(to, coachName, org?.name, orgId);
   response.json({ ok: true, emailed: Boolean(to) });
 }));
 
@@ -7908,7 +7974,7 @@ app.post('/api/admin/coaches/:coachId/stripe-onboarding', asyncRoute(async (requ
     .select('name')
     .eq('id', coachOrgId)
     .maybeSingle();
-  await safelySendCoachStripeOnboardingEmail(to, coachName, org?.name);
+  await safelySendCoachStripeOnboardingEmail(to, coachName, org?.name, coachOrgId);
 
   response.json({ ...link, emailed: Boolean(to) });
 }));
@@ -8026,7 +8092,9 @@ async function notifyCoachesAboutRelease({ orgId, releasedBy, releasedByName, pr
     return { emailed: 0, pushed };
   }
 
+  const brand = await emailBrandForOrg(orgId);
   const html = brandEmailHtml({
+    brand,
     heading: remaining === 0 ? 'Trénink zůstal bez trenéra' : 'Trenér zrušil trénink',
     intro: `${escapeHtml(releasedByName)} se odhlásil z tréninku. Pokud můžeš zaskočit, vezmi si ho v aplikaci v kalendáři tréninků.`,
     rows: [
@@ -8045,11 +8113,11 @@ async function notifyCoachesAboutRelease({ orgId, releasedBy, releasedByName, pr
 
   // Příjemci jdou do BCC — trenéři si navzájem nevidí e-maily.
   await emailer.sendMail({
-    from: smtpFrom,
+    ...emailSenderFor(brand),
     to: smtpFrom,
     bcc: recipientEmails,
     subject: remaining === 0 ? `Bez trenéra: ${place} — ${whenLabel}` : `Zrušený trénink: ${place} — ${whenLabel}`,
-    text: `Dobrý den,\n\n${bodyText}\n\nDěkujeme, Team VYS s.r.o.`,
+    text: `Dobrý den,\n\n${bodyText}\n\nDěkujeme, ${brand.name}`,
     html,
   });
 
@@ -10739,7 +10807,9 @@ async function sendMetaAdTestEmail(coordinator, payload) {
   if (recipients.length === 0) return;
 
   const age = [payload.ageFrom, payload.ageTo].filter(Boolean).join('–');
+  const brand = await emailBrandForOrg(coordinator.orgId);
   const html = brandEmailHtml({
+    brand,
     heading: `Žádost o průzkum zájmu: ${escapeHtml(payload.city)} 🎯`,
     intro: `Koordinátor <b>${escapeHtml(coordinator.name || coordinator.email || 'bez jména')}</b> žádá o průzkum zájmu o nový kroužek přes Meta reklamu (cca 500 Kč/týden). Návrh zároveň čeká na schválení v adminu — po schválení sbírá zájemce v režimu sběru zájmu.`,
     rows: [
@@ -10758,7 +10828,7 @@ async function sendMetaAdTestEmail(coordinator, payload) {
   });
 
   await emailer.sendMail({
-    from: smtpFrom,
+    ...emailSenderFor(brand),
     to: recipients,
     subject: `🎯 Průzkum zájmu přes Metu — ${payload.city} (${coordinator.name || 'koordinátor'})`,
     html,
@@ -13910,7 +13980,7 @@ function pragueDayKey(date = new Date(), offsetDays = 0) {
   return new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Prague', year: 'numeric', month: '2-digit', day: '2-digit' }).format(shifted);
 }
 
-function membershipReminderEmailContent(pass, daysLeft) {
+function membershipReminderEmailContent(pass, daysLeft, brand = VYS_EMAIL_BRAND) {
   const childName = optionalString(pass.holder_name) || 'Vaše dítě';
   const place = optionalString(pass.location) || optionalString(pass.title) || 'kroužek';
   const until = parseFlexibleDate(pass.expires_at);
@@ -13936,11 +14006,11 @@ function membershipReminderEmailContent(pass, daysLeft) {
     '',
     `Obnovit členství: ${buyUrl}`,
     '',
-    'Kdyby cokoliv, ozvěte se na 734 167 417.',
-    '',
-    'Děkujeme, Team VYS s.r.o.',
+    ...(brand.isVys ? ['Kdyby cokoliv, ozvěte se na 734 167 417.', ''] : brand.contactEmail ? [`Kdyby cokoliv, ozvěte se na ${brand.contactEmail}.`, ''] : []),
+    `Děkujeme, ${brand.name}`,
   ];
   const html = brandEmailHtml({
+    brand,
     heading: expired ? 'Členství vypršelo' : 'Členství se blíží ke konci',
     intro,
     rows: [
@@ -13954,7 +14024,7 @@ function membershipReminderEmailContent(pass, daysLeft) {
   return { subject, text: textLines.join('\n'), html };
 }
 
-function passReminderEmailContent(pass, entriesLeft) {
+function passReminderEmailContent(pass, entriesLeft, brand = VYS_EMAIL_BRAND) {
   const childName = optionalString(pass.holder_name) || 'Vaše dítě';
   const place = optionalString(pass.location) || optionalString(pass.title) || 'kroužek';
   const buyUrl = PARENT_APP_URL;
@@ -13984,12 +14054,12 @@ function passReminderEmailContent(pass, entriesLeft) {
     '',
     `Koupit permanentku: ${buyUrl}`,
     '',
-    'Kdyby cokoliv, ozvěte se na 734 167 417.',
-    '',
-    'Děkujeme, Team VYS s.r.o.',
+    ...(brand.isVys ? ['Kdyby cokoliv, ozvěte se na 734 167 417.', ''] : brand.contactEmail ? [`Kdyby cokoliv, ozvěte se na ${brand.contactEmail}.`, ''] : []),
+    `Děkujeme, ${brand.name}`,
   ];
 
   const html = brandEmailHtml({
+    brand,
     heading: isUsedUp ? 'Permanentka je vyčerpaná' : 'Permanentka se blíží ke konci',
     intro,
     rows: [
@@ -14170,8 +14240,9 @@ async function runPassReminders({ dryRun = false, onlyPassId = null } = {}) {
 
     if (!to || !emailer) continue;
     try {
-      const { subject, text, html } = isMembership ? membershipReminderEmailContent(pass, membershipDaysLeft) : passReminderEmailContent(pass, entriesLeft);
-      await emailer.sendMail({ from: smtpFrom, to, subject, text, html });
+      const brand = await emailBrandForOrg(pass.org_id);
+      const { subject, text, html } = isMembership ? membershipReminderEmailContent(pass, membershipDaysLeft, brand) : passReminderEmailContent(pass, entriesLeft, brand);
+      await emailer.sendMail({ ...emailSenderFor(brand), to, subject, text, html });
       results.sent += 1;
     } catch (sendError) {
       console.error(`Pass reminder email failed for ${pass.id}:`, sendError);
