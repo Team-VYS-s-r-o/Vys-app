@@ -237,7 +237,7 @@ na Express.
 | `coordinators` | Koordinátoři | regionální koordinátoři a provize |
 | `payouts` | Výplaty | Stripe výplaty trenérům |
 | `invoices` | Faktury | přijaté faktury od trenérů |
-| `finance` | Finance | cash flow, nájmy hal, trend |
+| `finance` | Finance | cash flow, nájmy hal, předplatná klubu, trend |
 | `nfc` | NFC kartičky | záloha, lhůta, poplatek (přes RPC) |
 
 UI vzory: `Panel`, `SectionTitle`, `FinanceCollapse`, `EmptyState`;
@@ -607,3 +607,25 @@ Leady z Meta formulářů **nejsou v DB** — žijí v Google Tabulkách „Lead
 - **Bonusy:** `coach_payouts.approved_bonuses` je celoživotní součet. Do výplaty jde jen `approved_bonuses − Σ admin_coach_payout_transfers.bonus_amount` (vyplacená část se ukládá ke každému převodu). Bonus vítěze žebříčku se počítá za konkrétní měsíc.
 - **Admin (aplikacevys.cz, `admin-dashboard.tsx`) počítá stejně:** Výplaty = `payoutForPeriod()` (měsíc s odeslanou výplatou ukazuje 0 + řádek doplatku); detail trenéra = `coachOwedSummary()` („k výplatě" jen za uzavřené nevyplacené měsíce, běžící měsíc zvlášť); Finance → dlaždice Trenéři podle vybraného období; karta v Přehledu = aktuální měsíc.
 - Migrace `20261204120000_coach_payout_paid_markers.sql`: sloupce `paid_period_key` a `bonus_amount`, guard trigger, backfill podle `created_at` v období odeslaných výplat (ověřeno: označené součty = hrubé říjnové částky všech 7 převodů) a ruční výjimka Karolína Ryšková (trénink 17. 10. zapsaný 9. 11. → `2026-10`).
+
+## Předplatná klubu ve Financích (od 13. 12. 2026)
+
+Pravidelné platby organizace (nástroje, telefon, domény, pojištění) se zapisují v adminu → Finance → dlaždice
+**Předplatná** a samy se počítají do výdajů. Platí pro každou organizaci zvlášť.
+
+- **Tabulka `org_subscriptions`** (`org_id`, `name`, `supplier_match`, `amount`, `period` monthly/yearly, `billing_day`,
+  `started_month`, `ended_month`, `confirmed_through` — měsíce jako text `YYYY-MM`). RLS: jen admin své organizace
+  (`teamvys_app_role() = 'admin' AND teamvys_org_match(org_id)`). Admin čte a zapisuje přímo z prohlížeče, server v tom není.
+- **Logika je celá v `aplikacevys.cz/src/lib/org-subscriptions.ts`**, okno v `src/components/admin/finance-subscriptions.tsx`,
+  zapojení ve `FinanceOverviewSection` (umělé položky `subscription:<id>:<měsíc>` přidané k `financeEntries`, kategorie „Předplatná").
+- **Jak se počítá:** měsíční každý měsíc od `started_month`, roční jednou ročně ve stejném měsíci (ne po dvanáctinách);
+  v běžícím měsíci až ode dne stržení; nejdéle do `ended_month`.
+- **Měsíční otázka „Platíte tohle pořád?":** počítají se měsíce do `confirmed_through` a k nim **jedna** další platba.
+  Bez odpovědi se dál nepočítá nic — zrušená a zapomenutá služba tak nezkresluje výdaje. „Platím" posune `confirmed_through`
+  na běžící měsíc, „Už ne" nastaví `ended_month` (poslední zaplacený měsíc). Na čekající otázku upozorňuje odznak u Financí
+  v menu a kulička na dlaždici.
+- **Faktury se nepočítají dvakrát:** faktura (mimo trenéry, koordinátory a haly), jejíž dodavatel nebo popis obsahuje
+  `supplier_match` (celé slovo; prázdné = název předplatného), se počítá sama a ve Financích spadne do kategorie „Předplatná".
+  Odhad za ten měsíc se vynechá, pokud faktury dají aspoň polovinu ceny předplatného (drobný doplatek, třeba dokoupený kredit,
+  odhad nenahradí).
+- Změna částky platí zpětně pro měsíce bez faktury → při zdražení ukončit a založit znovu s novou cenou.
