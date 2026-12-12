@@ -2011,10 +2011,13 @@ async function syncParticipantPaidPurchases(participantId, product) {
     paidAt: purchase.paid_at,
   }));
 
+  // Zaplacená vstupenka na workshop z dítěte nedělá platící dítě kroužku: jinak by u něj zmizela
+  // první lekce zdarma a v přehledech svítilo „Zaplaceno", i když do kroužku nechodí.
+  const hasCoursePurchase = (purchases || []).some((purchase) => normalizeActivityType(purchase.type) !== 'Workshop');
   const update = {
-    paid_status: 'paid',
     active_purchases: activePurchases,
   };
+  if (hasCoursePurchase) update.paid_status = 'paid';
 
   if (product) {
     if (product.type === 'Kroužek') update.active_course = product.place;
@@ -3435,7 +3438,9 @@ async function participantHasPaidPurchase(participantIds) {
     .from('parent_purchases')
     .select('id', { count: 'exact', head: true })
     .in('participant_id', ids)
-    .in('status', ['Zaplaceno', 'Placeno']);
+    .in('status', ['Zaplaceno', 'Placeno'])
+    // Vstupenka na workshop není permanentka — nárok na první lekci zdarma nebere.
+    .neq('type', 'Workshop');
   if (error) throw error;
   return (count || 0) > 0;
 }
@@ -3690,7 +3695,7 @@ app.get('/api/staff/free-lessons', asyncRoute(async (request, response) => {
   };
   const purchaseIds = Array.from(new Set(participantIds.flatMap(relatedIds)));
   const { data: paid } = await supabase
-    .from('parent_purchases').select('participant_id').in('participant_id', purchaseIds).in('status', ['Zaplaceno', 'Placeno']);
+    .from('parent_purchases').select('participant_id').in('participant_id', purchaseIds).in('status', ['Zaplaceno', 'Placeno']).neq('type', 'Workshop');
   const paidPurchaseIds = new Set((paid || []).map((row) => row.participant_id));
   const paidIds = new Set(participantIds.filter((participantId) => relatedIds(participantId).some((id) => paidPurchaseIds.has(id))));
   const parentIds = Array.from(new Set((participants || []).map((row) => row.parent_profile_id).filter(Boolean)));
