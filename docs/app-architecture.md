@@ -425,6 +425,9 @@ kartičky. `teamvys_update_nfc_settings()` / `teamvys_update_org_name()` — zá
     přepnutí do načítání). Záloha přes Realtime funguje až od téhož dne: v publikaci `supabase_realtime` byla do té doby jen
     `child_attendance_records`, teď i `participants` a `coach_manual_trick_awards`. **Odběr `postgres_changes` na tabulku,
     která není v publikaci, tiše nic nedělá** — při přidávání odběru vždy zkontrolovat `pg_publication_tables`.
+    **Realtime nedorazí appce na pozadí.** QR triku je webová adresa — kdo ho načte foťákem telefonu, potvrdí trik
+    v prohlížeči a nainstalovaná appka o tom neví. Proto se profil od 12. 12. 2026 (build 58/52) tiše obnoví i při návratu
+    na popředí (`ensureForegroundWatcher`: `AppState` v telefonu, `visibilitychange`/`focus` na webu).
 26. **QR trik nemá zámek arény** (David 12. 12. 2026). `teamvys_claim_qr_trick` potvrdí trik z jakékoli úrovně bez ohledu na XP;
     stav `arena-locked` už server nevrací. V cestě náramků je takový trik „Hotovo" i u ještě neodemčeného náramku.
 27. **V `server/server.js` nesmí být dvě funkce stejného jména.** Soubor je jeden a obě definice jsou na nejvyšší úrovni —
