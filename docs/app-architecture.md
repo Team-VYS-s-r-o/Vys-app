@@ -444,6 +444,13 @@ kartičky. `teamvys_update_nfc_settings()` / `teamvys_update_org_name()` — zá
     kód podle tvaru: odkaz `/api/ticket/<id>?t=<podpis>` → `POST /api/staff/ticket/scan` (jen čtení, nic se neodbavuje),
     odkaz s `qr-claim` → hláška „QR pro děti", cokoli jiného → první lekce zdarma (`TRIAL-…`).
 
+32. **Výpadek sítě není odhlášení** (`vys-aplikace/lib/auth-session.ts`, `hooks/use-auth.ts`, od 12. 12. 2026, build 57/51).
+    `supabase.auth.getSession()` při startu obnovuje token (platí hodinu) a při chybě sítě vrátí `session: null`, i když relace
+    v úložišti zůstala platná. Appka to dřív brala jako odhlášení → formulář, heslo a kód z e-mailu (typicky v tělocvičně
+    se slabým signálem). Teď odhlásí jen chybějící relace nebo `SIGNED_OUT` (server relaci odmítl); uloženou relaci čte
+    `readStoredSessionUserId()` hned a bez sítě. **Kdo potřebuje vědět „je přihlášený?", volá `resolveSessionUserId()` nebo
+    `useAuth()`, ne holé `getSession()`.** Obnova tokenu v telefonu běží jen na popředí (`AppState` v `lib/supabase.ts`).
+
 ## 7. Deploy — rychlá tabulka
 
 | Co | Příkaz | Vercel projekt |
