@@ -411,6 +411,12 @@ kartičky. `teamvys_update_nfc_settings()` / `teamvys_update_org_name()` — zá
     uživatele. Appka i admin volají odhlášení i uvnitř přihlašování (kód z e-mailu na novém zařízení: heslo projde → odhlásit →
     poslat kód; špatně zvolená role; neschválený trenér), takže přihlášení na webu odhlásilo telefon a naopak („pořád to chce
     přihlášení", 9. 12. 2026). Všude proto `signOut({ scope: 'local' })`; výjimka je odhlášení po změně hesla, to má zůstat globální.
+24. **Výstupní sloupec RPC se nesmí jmenovat jako sloupec tabulky, na kterou funkce sahá.** `RETURNS TABLE (…, trick_id text)`
+    dělá z `trick_id` proměnnou PL/pgSQL; neoznačené `where trick_id = …` i `on conflict (participant_id, trick_id)` pak spadnou
+    na 42702 „column reference is ambiguous" — a to až za běhu, `create function` projde. Takhle od června do 12. 12. 2026
+    nefungovalo načtení QR kódu triku (`teamvys_claim_qr_trick`; dítě vidělo jen „QR se nepodařilo potvrdit", tabulka
+    `coach_manual_trick_awards` zůstala prázdná a tím pádem nešlo ani XP za workshop). Oprava: `#variable_conflict use_column`
+    + aliasy tabulek. Novou nebo upravenou RPC vždy jednou zavolat v `do $$ … raise exception … $$` bloku (vše se vrátí zpět).
 
 ## 7. Deploy — rychlá tabulka
 
