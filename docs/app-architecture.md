@@ -417,6 +417,14 @@ kartičky. `teamvys_update_nfc_settings()` / `teamvys_update_org_name()` — zá
     nefungovalo načtení QR kódu triku (`teamvys_claim_qr_trick`; dítě vidělo jen „QR se nepodařilo potvrdit", tabulka
     `coach_manual_trick_awards` zůstala prázdná a tím pádem nešlo ani XP za workshop). Oprava: `#variable_conflict use_column`
     + aliasy tabulek. Novou nebo upravenou RPC vždy jednou zavolat v `do $$ … raise exception … $$` bloku (vše se vrátí zpět).
+25. **Profil účastníka má každá obrazovka zvlášť** (`hooks/use-participant-profile.ts` není sdílený store). Potvrzení triku
+    na `/qr-claim` se proto do arény (`(tabs)/tricks`) samo nedostane. Od 12. 12. 2026 si instance hooku dávají vědět přes
+    modulový seznam `profileListeners` (`markTrickCompleted` a `refresh` platí pro všechny obrazovky, obnova je tichá — bez
+    přepnutí do načítání). Záloha přes Realtime funguje až od téhož dne: v publikaci `supabase_realtime` byla do té doby jen
+    `child_attendance_records`, teď i `participants` a `coach_manual_trick_awards`. **Odběr `postgres_changes` na tabulku,
+    která není v publikaci, tiše nic nedělá** — při přidávání odběru vždy zkontrolovat `pg_publication_tables`.
+26. **QR trik nemá zámek arény** (David 12. 12. 2026). `teamvys_claim_qr_trick` potvrdí trik z jakékoli úrovně bez ohledu na XP;
+    stav `arena-locked` už server nevrací. V cestě náramků je takový trik „Hotovo" i u ještě neodemčeného náramku.
 
 ## 7. Deploy — rychlá tabulka
 
