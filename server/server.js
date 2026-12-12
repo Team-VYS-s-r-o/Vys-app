@@ -11331,10 +11331,9 @@ const DEFAULT_DAILY_SPIN_REWARDS = [
 // pro dítě je to srozumitelné: „zítra zase“.
 const PRAGUE_TZ = 'Europe/Prague';
 
-/** Kalendářní den v Praze jako YYYY-MM-DD (en-CA formát dává přesně tohle). */
-function pragueDayKey(timestamp) {
-  return new Date(timestamp).toLocaleDateString('en-CA', { timeZone: PRAGUE_TZ });
-}
+// Kalendářní den v Praze jako YYYY-MM-DD dává pragueDayKey() níž (jediná definice v souboru).
+// Dřív tu byla druhá stejnojmenná funkce pro čísla — ta pozdější ji přebila a automat,
+// obchod s kartami i herní profil padaly na „date.getTime is not a function".
 
 /** Začátek následujícího dne v Praze jako ISO timestamp. */
 function nextPragueMidnightIso(timestamp) {
@@ -13697,8 +13696,10 @@ function membershipMonthsLabel(months) {
   return n === 1 ? '1 měsíc' : n < 5 ? `${n} měsíce` : `${n} měsíců`;
 }
 
+/** Kalendářní den v Praze jako YYYY-MM-DD. Bere Date i číslo (ms od epochy) — volá ji hra i upomínky. */
 function pragueDayKey(date = new Date(), offsetDays = 0) {
-  const shifted = new Date(date.getTime() + offsetDays * 86400000);
+  const base = date instanceof Date ? date.getTime() : Number(date);
+  const shifted = new Date(base + offsetDays * 86400000);
   return new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Prague', year: 'numeric', month: '2-digit', day: '2-digit' }).format(shifted);
 }
 
