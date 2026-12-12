@@ -129,8 +129,41 @@ NFC kartičky (10/2026).
 
 `brand.ts` (barvy), `types.ts` (AppRole, Course, Camp…), `content.ts` (statická data kroužků),
 `feature-flags.ts` — `VYS_FEATURE_FLAGS` (vše zapnuté) vs `EXTERNAL_FEATURE_FLAGS`
-(cizí organizace nemají gamifikaci dětí). Kopie žijí i v `aplikacevys.cz/shared/`
-a `vys-aplikace/lib/feature-flags.ts` — **měnit všechny tři najednou**.
+(cizí organizace začínají s minimem). Kopie žijí i v `aplikacevys.cz/shared/`
+a `vys-aplikace/lib/feature-flags.ts` — **měnit všechny tři najednou**
+(stará kopie `teamvys.cz/shared/feature-flags.ts` moduly nezná a nikde se pro ně nepoužívá).
+`parseFeatureFlags(raw, orgType)` doplní chybějící klíč výchozí hodnotou podle typu organizace.
+Team VYS nemá v DB žádný `module_*` klíč, takže má všechno zapnuté.
+
+**Moduly klubu (od 12. 12. 2026).** Kód se klubům na míru neupravuje, rozdíly jdou jen přes `organizations.feature_flags`.
+Admin klubu je přepíná v **Nastavení → Moduly klubu** (`aplikacevys.cz/src/components/admin/modules-section.tsx`).
+Ukládá je `PATCH /api/admin/modules`, tělo `{ modules: { coordinators, nfc, childProfile: 'simple'|'rewards'|'game', camps, workshops } }`,
+a server je sloučí do `feature_flags` organizace přihlášeného admina. Změna platí hned, bez deploye.
+**Vypnutí jen schová UI a ztlumí upozornění, data se nemažou ani nemění.** Po zapnutí je všechno ve stejném stavu jako předtím.
+Ověřeno 12. 12. na testovací externí organizaci: všechny dotčené tabulky byly po cyklu vypnout → zapnout shodné, testovací org pak smazána.
+
+| Modul | Klíče | Co vypnutí schová / ztlumí |
+|---|---|---|
+| Koordinátoři a kraje | `module_coordinators` | Admin: Uživatelé → Koordinátoři, záložka Koordinátoři ve Výplatách, filtr krajů, barvy koordinátorů, kraj ve formuláři produktu. Appka: koordinátor vidí jen vysvětlení „Koordinátoři jsou v klubu vypnutí“ (bez lišty, přímé odkazy vedou na něj). Server: koordinátorské endpointy vrací 403. |
+| Profil dítěte (tři stavy) | `shared_mascots`, `shared_leaderboard`, `shared_game`, `shared_arenas`, `shared_attendance_quest_map` | `childProfileMode()`: **simple** = všech pět vypnuto (Přehled se jménem a dalším tréninkem, Docházka = „Moje tréninky“, bez HUD). **rewards** = maskoti + žebříček (klubíčka, bedny s maskoty bez karet a granulí, žebříček klubíček). **game** = všech pět (souboj, automat, arény, trofeje, kamarádi, Cesta). Záložka Cesta (`rewards.tsx`) jen při `shared_attendance_quest_map`. Sekce Hra v adminu jen v `game`. |
+| NFC kartičky | `module_nfc` | Admin: sekce NFC kartičky. Appka: čip v permanentce, NFC sken u trenéra, záloha za kartičku. Docházka jde jen ručně, QR zůstává pro první lekci a vstupenky. Server: `nfcCardStateForParticipant` vrací `enabled: false`, upomínky kartiček 409, forgot-card a nfc-bonus-entry `sent: false, reason: 'module-off'`. `attendance_coins_nfc_only` platí jen se zapnutým NFC (migrace `20261212203000_module_nfc_manual_attendance.sql`). |
+| Tábory | `trainer_camps` | Prodej a docházka táborů. |
+| Workshopy | `trainer_workshop_registration` | Prodej vstupenek a docházka workshopů. |
+
+- **Parkourový obsah Team VYS není modul** a zůstává zamčený jen pro VYS: `participant_*`, `trainer_qr_codes`, `trainer_spots`, `trainer_leaderboard_qr_xp`.
+- **Registrace** (aplikacevys.cz `/registrace`) má čtyři kroky: Balíček, Organizace, Moduly, Správce. Krok Moduly klade 4 otázky.
+  Bez odpovědi platí `DEFAULT_NEW_CLUB_MODULES`: koordinátoři a NFC vypnuté, profil `simple`, tábory zapnuté, workshopy vypnuté.
+  Volby jdou přes Stripe metadata `org_modules` do zakládání organizace (`provisionOrganizationFromCheckout`).
+- **Server:** `orgModuleFlag(org, key)` / `orgModuleEnabled(orgId, key)`. Chybějící klíč znamená zapnuto pro VYS a vypnuto pro externí klub.
+  `products.region` nesmí být prázdný, proto produkt bez kraje dostane `defaultProductRegion(orgId)`:
+  nejčastější kraj produktů organizace, jinak kraj podle města organizace, jinak Praha.
+- **Appka:** přepínače jsou v cache v AsyncStorage `vys.featureFlags.v2`. Obnoví se po návratu do appky
+  (web `visibilitychange`/`focus`, nativně `AppState` active, nejvýš jednou za 30 s), takže změna v adminu se projeví bez nového buildu.
+  Skrytá záložka má `href: null`. Obrazovku modulu obal do `ModuleGate`/`ParticipantModuleGate` (`components/module-gate.tsx`).
+  Ten přesměruje přímý odkaz, ale jen u obrazovky, která má fokus.
+  Tutoriál dostává texty podle modulů (`SpotlightTour stepOverrides`).
+- **Nová funkce patřící k modulu:** schovat sekci v adminu (`hiddenSectionsFor`), záložku v appce (`href: null` + `ModuleGate`)
+  a ztlumit její notifikace na serveru. Data nikdy nemazat.
 Per-org přepínatelný flag `coordinator_forgotten_attendance` (default zapnuto):
 koordinátor smí zapsat trenérům zapomenutou docházku (`POST /api/coordinator/attendance`,
 status „Zapsáno koordinátorem"); admin to vypíná/zapíná přes `PATCH /api/admin/feature-flags`
