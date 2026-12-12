@@ -1425,7 +1425,7 @@ function parseFlexibleDate(value) {
 async function nfcOrgSettings(orgId) {
   const { data, error } = await supabase
     .from('organizations')
-    .select('id,name,nfc_deposit_enabled,nfc_return_deadline_days,nfc_deposit_fee')
+    .select('id,name,nfc_deposit_enabled,nfc_return_deadline_days,nfc_deposit_fee,org_type,feature_flags')
     .eq('id', orgId || VYS_ORG_ID)
     .maybeSingle();
   if (error) throw error;
@@ -1466,7 +1466,10 @@ async function nfcCardStateForParticipant(participantId, { notify = true } = {})
   if (!participant) throw httpError('Účastník nenalezen.', 404);
 
   const org = await nfcOrgSettings(participant.org_id);
-  const enabled = Boolean(org?.nfc_deposit_enabled);
+  // Vypnutý modul NFC kartičky = jako vypnutá záloha: žádný odpočet, žádné
+  // automatické zprávy rodičům, žádný poplatek a rodič kartičku v appce nevidí
+  // (i ve starších buildech). Data kartiček zůstávají beze změny.
+  const enabled = Boolean(org?.nfc_deposit_enabled) && orgModuleFlag(org, 'module_nfc');
   const deadlineDays = Math.max(1, Number(org?.nfc_return_deadline_days || 14));
   const fee = Math.max(0, Math.round(Number(org?.nfc_deposit_fee ?? 100)));
 
@@ -2160,6 +2163,58 @@ async function orgFeatureFlags(orgId) {
     .maybeSingle();
   if (error) throw error;
   return data?.feature_flags && typeof data.feature_flags === 'object' ? data.feature_flags : {};
+}
+
+// ── Moduly klubu (admin → Nastavení → Moduly) ──────────────────────────────
+// Zrcadlo shared/feature-flags.ts (server TS neimportuje, Vercel root je server/).
+// Vypnutý modul jen schová UI v adminu a v appce; data v DB zůstávají. Server
+// u vypnutého modulu jen neposílá jeho notifikace (NFC upomínky, zprávy
+// koordinátorů). Chybějící klíč = výchozí podle typu organizace: Team VYS má
+// všechno zapnuté, nový cizí klub začíná s minimem.
+const CHILD_PROFILE_FLAGS = {
+  simple: { shared_mascots: false, shared_leaderboard: false, shared_game: false, shared_arenas: false, shared_attendance_quest_map: false },
+  rewards: { shared_mascots: true, shared_leaderboard: true, shared_game: false, shared_arenas: false, shared_attendance_quest_map: false },
+  game: { shared_mascots: true, shared_leaderboard: true, shared_game: true, shared_arenas: true, shared_attendance_quest_map: true },
+};
+const DEFAULT_NEW_CLUB_MODULES = { coordinators: false, nfc: false, childProfile: 'simple', camps: true, workshops: false };
+
+function orgModuleFlag(org, key) {
+  const flags = org?.feature_flags && typeof org.feature_flags === 'object' ? org.feature_flags : {};
+  if (typeof flags[key] === 'boolean') return flags[key];
+  return org?.org_type !== 'external';
+}
+
+async function orgModuleEnabled(orgId, key) {
+  const { data, error } = await supabase
+    .from('organizations')
+    .select('org_type,feature_flags')
+    .eq('id', orgId || VYS_ORG_ID)
+    .maybeSingle();
+  if (error) throw error;
+  return orgModuleFlag(data, key);
+}
+
+// Vstup z adminu nebo z registrace → očištěné moduly (neznámé hodnoty zahodí).
+function parseOrgModulesInput(raw) {
+  const source = raw && typeof raw === 'object' ? raw : {};
+  const modules = {};
+  for (const key of ['coordinators', 'nfc', 'camps', 'workshops']) {
+    if (typeof source[key] === 'boolean') modules[key] = source[key];
+  }
+  if (typeof source.childProfile === 'string' && CHILD_PROFILE_FLAGS[source.childProfile]) modules.childProfile = source.childProfile;
+  return modules;
+}
+
+// Moduly → klíče feature_flags. Parkourový obsah Team VYS (participant_*,
+// trainer_qr_codes, trainer_spots, trainer_leaderboard_qr_xp) tu záměrně není.
+function moduleFeatureFlags(modules) {
+  const patch = {};
+  if (typeof modules.coordinators === 'boolean') patch.module_coordinators = modules.coordinators;
+  if (typeof modules.nfc === 'boolean') patch.module_nfc = modules.nfc;
+  if (modules.childProfile && CHILD_PROFILE_FLAGS[modules.childProfile]) Object.assign(patch, CHILD_PROFILE_FLAGS[modules.childProfile]);
+  if (typeof modules.camps === 'boolean') patch.trainer_camps = modules.camps;
+  if (typeof modules.workshops === 'boolean') patch.trainer_workshop_registration = modules.workshops;
+  return patch;
 }
 
 async function orgAttendanceBonusCzk(orgId) {
@@ -4074,6 +4129,11 @@ app.post('/api/notifications/forgot-card', asyncRoute(async (request, response) 
     response.json({ ok: true, sent: false, reason: 'disabled' });
     return;
   }
+  // Vypnutý modul NFC kartičky → žádné e-maily o kartičce (staré buildy to volají dál).
+  if (!(await orgModuleEnabled(orgId, 'module_nfc'))) {
+    response.json({ ok: true, sent: false, reason: 'module-off' });
+    return;
+  }
 
   // Jen děti se spárovanou fyzickou kartičkou — dítě s převedenou papírovou
   // permanentkou (NFC-MANUAL-*) žádnou kartu nemá, nemá co zapomenout.
@@ -4177,6 +4237,10 @@ app.post('/api/notifications/nfc-bonus-entry', asyncRoute(async (request, respon
     .maybeSingle();
   const participantName = `${participant?.first_name || ''} ${participant?.last_name || ''}`.trim() || pass.holder_name || 'Dítě';
   const orgId = pass.org_id || participant?.org_id || VYS_ORG_ID;
+  if (!(await orgModuleEnabled(orgId, 'module_nfc'))) {
+    response.json({ ok: true, sent: false, reason: 'module-off' });
+    return;
+  }
   const now = new Date();
   const createdAtText = `${now.toLocaleDateString('cs-CZ')} ${now.toLocaleTimeString('cs-CZ', { hour: '2-digit', minute: '2-digit' })}`;
 
@@ -5034,6 +5098,9 @@ app.post('/api/admin/nfc/fee-reminders', asyncRoute(async (request, response) =>
     ? Array.from(new Set(request.body.participantIds.map((id) => optionalString(id)).filter(Boolean))).slice(0, 100)
     : [];
   if (participantIds.length === 0) throw httpError('Vyber aspoň jedno dítě.', 400);
+  if (!(await orgModuleEnabled(orgId, 'module_nfc'))) {
+    throw httpError('Modul NFC kartičky je vypnutý. Zapneš ho v Nastavení → Moduly.', 409);
+  }
 
   const dryRun = request.body.dryRun === true;
   const smsAvailable = smsConfigured() && orgId === VYS_ORG_ID;
@@ -8764,6 +8831,29 @@ app.get('/api/admin/products', asyncRoute(async (request, response) => {
   response.json({ products: data || [] });
 }));
 
+// Výchozí kraj produktu pro klub bez koordinátorů: nejčastější kraj jeho
+// produktů (celý klub tak leží v jednom kraji), jinak kraj podle města klubu,
+// jinak Praha. Po zapnutí koordinátorů ho admin může rozdělit.
+async function defaultProductRegion(orgId) {
+  const { data: rows, error } = await supabase
+    .from('products')
+    .select('region')
+    .eq('org_id', orgId)
+    .not('region', 'is', null)
+    .limit(1000);
+  if (error) throw error;
+  const counts = new Map();
+  for (const item of rows || []) {
+    const region = String(item.region || '').trim();
+    if (region) counts.set(region, (counts.get(region) || 0) + 1);
+  }
+  const top = Array.from(counts.entries()).sort((a, b) => b[1] - a[1])[0]?.[0];
+  if (top) return top;
+  const { data: org, error: orgError } = await supabase.from('organizations').select('city').eq('id', orgId).maybeSingle();
+  if (orgError) throw orgError;
+  return regionForCity(org?.city) || CZECH_REGIONS[0];
+}
+
 function deriveVenueFromPlace(city, place) {
   const prefix = `${String(city || '').trim()} · `;
   const placeText = String(place || '').trim();
@@ -8801,7 +8891,7 @@ app.post('/api/admin/products', asyncRoute(async (request, response) => {
   // If the product already exists, it must belong to the same org (no cross-org edits).
   const { data: existing, error: existingError } = await supabase
     .from('products')
-    .select('org_id')
+    .select('org_id,region')
     .eq('id', row.id)
     .maybeSingle();
   if (existingError) throw existingError;
@@ -8809,6 +8899,13 @@ app.post('/api/admin/products', asyncRoute(async (request, response) => {
     throw httpError('Tento produkt patří jiné organizaci.', 403);
   }
   row.org_id = orgId;
+
+  // Klub bez koordinátorů kraj ve formuláři nevidí, ale products.region nesmí
+  // zůstat prázdný: místo bez kraje by po zapnutí koordinátorů nepatřilo nikomu.
+  // Team VYS (modul zapnutý) se chová jako dřív.
+  if (!row.region && !(await orgModuleEnabled(orgId, 'module_coordinators'))) {
+    row.region = existing?.region || await defaultProductRegion(orgId);
+  }
 
   // Přiřazení trenérů se mění výhradně přes /api/admin/products/:id/coaches.
   // Plný upsert produktu ho nesmí přepsat (stará data ve stavu klienta dřív
@@ -9060,6 +9157,11 @@ async function requireCoordinator(request) {
     .maybeSingle();
   if (error) throw error;
   if (!data) throw httpError('Koordinátor zatím nemá přiřazený kraj. Ozvi se adminovi.', 403);
+  // Vypnutý modul Koordinátoři a kraje: koordinátor nic nezapíše ani nepošle
+  // (zprávy kraji, pushe, AI průzkum, Meta e-mail). Jeho data v DB zůstávají.
+  if (!(await orgModuleEnabled(data.org_id || VYS_ORG_ID, 'module_coordinators'))) {
+    throw httpError('Koordinátoři jsou v tomhle klubu vypnutí. Zapne je admin v Nastavení → Moduly.', 403);
+  }
   return { ...profile, orgId: data.org_id || VYS_ORG_ID, region: data.region, percent: data.percent ?? 30, permissions: normalizeCoordinatorPermissions(data.permissions) };
 }
 
@@ -9747,6 +9849,9 @@ app.get('/api/coordinator/overview', asyncRoute(async (request, response) => {
     });
     return;
   }
+  if (!(await orgModuleEnabled(coordinatorProfile.org_id || VYS_ORG_ID, 'module_coordinators'))) {
+    throw httpError('Koordinátoři jsou v tomhle klubu vypnutí. Zapne je admin v Nastavení → Moduly.', 403);
+  }
   const coordinator = {
     ...profile,
     orgId: coordinatorProfile.org_id || VYS_ORG_ID,
@@ -9932,6 +10037,9 @@ app.get('/api/coordinator/participants/:id/documents', asyncRoute(async (request
     .maybeSingle();
   if (coordinatorProfileError) throw coordinatorProfileError;
   if (!coordinatorProfile) throw httpError('Koordinátor ještě nemá přiřazený kraj.', 403);
+  if (!(await orgModuleEnabled(coordinatorProfile.org_id || VYS_ORG_ID, 'module_coordinators'))) {
+    throw httpError('Koordinátoři jsou v tomhle klubu vypnutí. Zapne je admin v Nastavení → Moduly.', 403);
+  }
   const permissions = normalizeCoordinatorPermissions(coordinatorProfile.permissions);
   if (!permissions.children_data) throw httpError('Údaje dětí ti organizace nezpřístupnila.', 403);
 
@@ -11041,6 +11149,31 @@ app.patch('/api/admin/feature-flags', asyncRoute(async (request, response) => {
   if (!org) throw httpError('Organizace nenalezena.', 404);
 
   const featureFlags = { ...(org.feature_flags && typeof org.feature_flags === 'object' ? org.feature_flags : {}), [key]: isNumeric ? numericValue : request.body.enabled };
+  const { error: updateError } = await supabase.from('organizations').update({ feature_flags: featureFlags }).eq('id', orgId);
+  if (updateError) throw updateError;
+  response.json({ ok: true, featureFlags });
+}));
+
+// Moduly klubu (admin → Nastavení → Moduly): koordinátoři a kraje, profil dítěte
+// (jednoduchý / herní / herní + hra), NFC kartičky, tábory, workshopy. Vypnutí
+// jen schová UI v adminu i v appce, data v DB zůstávají a po zapnutí se vrátí.
+// Projeví se hned, bez deploye (admin i appka čtou feature_flags za běhu).
+app.patch('/api/admin/modules', asyncRoute(async (request, response) => {
+  requireServices();
+  const profile = await requireAdmin(request);
+  const orgId = await adminOrgId(profile);
+  const patch = moduleFeatureFlags(parseOrgModulesInput(request.body?.modules));
+  if (Object.keys(patch).length === 0) throw httpError('Chybí modul ke změně.', 400);
+
+  const { data: org, error: orgError } = await supabase
+    .from('organizations')
+    .select('id,feature_flags')
+    .eq('id', orgId)
+    .maybeSingle();
+  if (orgError) throw orgError;
+  if (!org) throw httpError('Organizace nenalezena.', 404);
+
+  const featureFlags = { ...(org.feature_flags && typeof org.feature_flags === 'object' ? org.feature_flags : {}), ...patch };
   const { error: updateError } = await supabase.from('organizations').update({ feature_flags: featureFlags }).eq('id', orgId);
   if (updateError) throw updateError;
   response.json({ ok: true, featureFlags });
@@ -12332,6 +12465,39 @@ async function upsertPendingOrgAdminUser(email, password, adminName) {
   return existing.id;
 }
 
+// Volby modulů z registrace (Stripe metadata `org_modules`, JSON). Chybí-li,
+// nebo jsou nečitelné, klub začne s minimem: bez koordinátorů, bez hry, bez NFC.
+function orgModulesFromMetadata(raw) {
+  let parsed = null;
+  try {
+    parsed = raw ? JSON.parse(String(raw)) : null;
+  } catch {
+    parsed = null;
+  }
+  return { ...DEFAULT_NEW_CLUB_MODULES, ...parseOrgModulesInput(parsed) };
+}
+
+// Výchozí feature_flags nového cizího klubu. Parkourový obsah Team VYS zůstává
+// vypnutý natvrdo, moduly podle voleb z registrace (zapnout jdou kdykoli v adminu).
+function externalOrgFeatureFlags(modules) {
+  return {
+    org_type: 'external',
+    participant_wristbands: false,
+    participant_trick_xp: false,
+    participant_vys_leaderboard: false,
+    participant_spots_map: false,
+    participant_vys_quest_map: false,
+    participant_tutorials: false,
+    trainer_qr_codes: false,
+    trainer_spots: false,
+    trainer_leaderboard_qr_xp: false,
+    coordinator_forgotten_attendance: true,
+    coordinator_training_ratings: true,
+    coordinator_attendance_stats: true,
+    ...moduleFeatureFlags({ ...DEFAULT_NEW_CLUB_MODULES, ...modules }),
+  };
+}
+
 async function provisionOrganizationFromCheckout(session) {
   const metadata = session.metadata || {};
   const customerId = typeof session.customer === 'string' ? session.customer : session.customer?.id;
@@ -12369,29 +12535,7 @@ async function provisionOrganizationFromCheckout(session) {
       terms_version: legalVersion,
       dpa_accepted_at: consentAt,
       dpa_version: legalVersion,
-      feature_flags: {
-        org_type: 'external',
-        participant_wristbands: false,
-        participant_trick_xp: false,
-        participant_vys_leaderboard: false,
-        participant_spots_map: false,
-        participant_vys_quest_map: false,
-        participant_tutorials: false,
-        trainer_workshop_registration: false,
-        trainer_qr_codes: false,
-        trainer_spots: false,
-        trainer_leaderboard_qr_xp: false,
-        trainer_camps: true,
-        shared_arenas: true,
-        shared_mascots: true,
-        shared_attendance_quest_map: true,
-        shared_leaderboard: true,
-        // Hra (souboj, automat, kamarádi, výhry) jede i cizím organizacím.
-        shared_game: true,
-        coordinator_forgotten_attendance: true,
-        coordinator_training_ratings: true,
-        coordinator_attendance_stats: true,
-      },
+      feature_flags: externalOrgFeatureFlags(orgModulesFromMetadata(metadata.org_modules)),
     })
     .select('id,name,contact_email')
     .single();
@@ -12785,6 +12929,9 @@ app.post('/api/orgs/register', asyncRoute(async (request, response) => {
     ares_name: aresName || '',
     plan: planKey,
     legal_version: legalVersion,
+    // Volby modulů z registrace (koordinátoři, profil dítěte, NFC, tábory,
+    // workshopy). Bez odpovědi minimum. Do 500 znaků se JSON vejde s rezervou.
+    org_modules: JSON.stringify({ ...DEFAULT_NEW_CLUB_MODULES, ...parseOrgModulesInput(request.body.modules) }),
   };
 
   const session = await stripe.checkout.sessions.create({
