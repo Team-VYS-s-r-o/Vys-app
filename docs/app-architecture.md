@@ -425,6 +425,16 @@ kartičky. `teamvys_update_nfc_settings()` / `teamvys_update_org_name()` — zá
     která není v publikaci, tiše nic nedělá** — při přidávání odběru vždy zkontrolovat `pg_publication_tables`.
 26. **QR trik nemá zámek arény** (David 12. 12. 2026). `teamvys_claim_qr_trick` potvrdí trik z jakékoli úrovně bez ohledu na XP;
     stav `arena-locked` už server nevrací. V cestě náramků je takový trik „Hotovo" i u ještě neodemčeného náramku.
+27. **V `server/server.js` nesmí být dvě funkce stejného jména.** Soubor je jeden a obě definice jsou na nejvyšší úrovni —
+    platí ta pozdější, i pro kód nad ní. 12. 12. 2026 tak druhá `pragueDayKey(date)` přepsala herní `pragueDayKey(ms)`
+    a Automat štěstí padal na „date.getTime is not a function". Teď je jedna a bere `Date` i číslo. Před přidáním pomocné
+    funkce do serveru: `grep -n "^function <jméno>" server/server.js`.
+28. **Účastník má skleněné bloky a průhledné stránky** (`app/(tabs)/_layout.tsx` kreslí `GlassBackdrop`, bloky mají `...CoachGlass`).
+    Záložky účastníka se přepínají bez animace a **na webu navigace neaktivní záložku neschová, jen ji dá pod aktivní** —
+    proto má `sceneStyle` u neaktivní `opacity: 0`. Bez toho pod průhlednou stránkou prosvítá předchozí záložka i s nadpisem.
+    Lobby (`tricks`), Souboj a Automat mají vlastní pozadí přes celou obrazovku.
+29. **Záře za obrázky (`filter: blur`) funguje jen v prohlížeči.** V telefonu z průsvitného kolečka zbude tvrdý kruh —
+    záři proto kreslit jen při `Platform.OS === 'web'`, nebo jako radiální přechod v SVG (vzor `components/glass/backdrop.tsx`).
 
 ## 7. Deploy — rychlá tabulka
 
