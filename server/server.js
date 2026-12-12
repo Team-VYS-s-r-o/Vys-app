@@ -3645,8 +3645,10 @@ app.get('/api/staff/free-lessons', asyncRoute(async (request, response) => {
   const parentById = new Map((parents || []).map((row) => [String(row.id), row]));
   const participantById = new Map((participants || []).map((row) => [row.id, row]));
 
+  // Admin si může vyžádat i děti, které po zkoušce zaplatily (?all=1) — přehled „kdo kde byl poprvé" po městech.
+  const includePaid = actor.role === 'admin' && String(request.query.all || '') === '1';
   const freeLessons = (claims || [])
-    .filter((claim) => !paidIds.has(claim.participant_id))
+    .filter((claim) => includePaid || !paidIds.has(claim.participant_id))
     .filter((claim) => !placesFilter || !claim.used_location || placesFilter.has(claim.used_location))
     .map((claim) => {
       const participant = participantById.get(claim.participant_id);
@@ -3661,6 +3663,7 @@ app.get('/api/staff/free-lessons', asyncRoute(async (request, response) => {
         parentEmail: parent?.email || null,
         usedAt: claim.used_at,
         usedLocation: claim.used_location,
+        paid: paidIds.has(claim.participant_id),
       };
     });
 
@@ -6044,6 +6047,58 @@ app.get('/api/ticket/:purchaseId', asyncRoute(async (request, response) => {
   <p style="text-align:center;color:#6B6580;font-size:12px;margin-top:18px">Team VYS · teamvys.cz</p>
 </div>
 </body></html>`);
+}));
+
+// Vstupenka pro tým přímo v aplikaci (obecný sken u trenéra): stejná data jako stránka
+// /api/ticket/:id, jen jako JSON. Odkaz z QR nese podpis `t` — bez něj se nic neukáže.
+// Jen čtení; „odbavení" se nikam nezapisuje.
+app.post('/api/staff/ticket/scan', asyncRoute(async (request, response) => {
+  requireServices();
+  await requireStaff(request);
+  const purchaseId = requiredString(request.body.purchaseId, 'purchaseId');
+  const token = String(request.body.token || '');
+  const expected = ticketToken(purchaseId);
+  const valid = token.length === expected.length
+    && crypto.timingSafeEqual(Buffer.from(token), Buffer.from(expected));
+  if (!valid) throw httpError('Tohle není platná vstupenka Team VYS.', 400);
+
+  const { data: purchase, error } = await supabase
+    .from('parent_purchases')
+    .select('id,product_id,participant_id,participant_name,type,title,amount,price_label,place,status,paid_at,event_date')
+    .eq('id', purchaseId)
+    .maybeSingle();
+  if (error) throw error;
+  if (!purchase) throw httpError('Vstupenka nenalezena.', 404);
+
+  const [participantRes, docsRes] = await Promise.all([
+    purchase.participant_id
+      ? supabase.from('participants').select('first_name,last_name,date_of_birth,parent_name,parent_phone,health_limits,allergies').eq('id', purchase.participant_id).maybeSingle()
+      : Promise.resolve({ data: null }),
+    purchase.participant_id
+      ? supabase.from('course_documents').select('title,status,signed_at_text').eq('participant_id', purchase.participant_id).eq('product_id', purchase.product_id).is('superseded_by', null)
+      : Promise.resolve({ data: [] }),
+  ]);
+  const participant = participantRes.data;
+  const docs = docsRes.data || [];
+  response.json({
+    purchaseId: purchase.id,
+    title: purchase.title,
+    type: purchase.type,
+    place: purchase.place,
+    eventDate: purchase.event_date,
+    paid: ['Zaplaceno', 'Placeno'].includes(purchase.status),
+    status: purchase.status,
+    priceLabel: purchase.price_label || `${purchase.amount} Kč`,
+    participant: {
+      name: participant ? `${participant.first_name || ''} ${participant.last_name || ''}`.trim() : purchase.participant_name,
+      dateOfBirth: participant?.date_of_birth || null,
+      parentName: participant?.parent_name || null,
+      parentPhone: participant?.parent_phone || null,
+      healthLimits: participant?.health_limits || null,
+      allergies: participant?.allergies || null,
+    },
+    documents: docs.map((doc) => ({ title: doc.title, signed: doc.status === 'signed' || Boolean(doc.signed_at_text) })),
+  });
 }));
 
 // ---------------------------------------------------------------------------
