@@ -80,6 +80,8 @@ multi-tenant organizace (`/api/orgs/*`), Stripe webhook a VYS bot (`/api/bot/cha
 (`workshopPurchaseGate`: zavřeno jen při `interest_mode` a po termínu; staré pravidlo „9 zájemců nebo
 2 dny před termínem" je zrušené). Nákup jde stejnou cestou jako kroužek (dokumenty → Stripe → e-mail
 s QR vstupenkou `/api/ticket/:id`). QR do aplikace vrací `GET /api/parent/purchases/:id/ticket-link`.
+Trenér vstupenku načte přímo v aplikaci: `POST /api/staff/ticket/scan` `{purchaseId, token}` → jméno, platba,
+podpisy dokumentů, zdravotní údaje (jen čtení).
 Dokumenty workshopu mají vlastní šablony (`document_templates`: „Podmínky a storno workshopu",
 „GDPR – workshop" se souhlasem pro kanály hosta). Starší buildy appky u workshopu ukazují jen
 „Mám zájem" → `POST /api/workshop-interests` jim pošle zprávu, kde vstupenku koupit.
@@ -435,6 +437,12 @@ kartičky. `teamvys_update_nfc_settings()` / `teamvys_update_org_name()` — zá
     Lobby (`tricks`), Souboj a Automat mají vlastní pozadí přes celou obrazovku.
 29. **Záře za obrázky (`filter: blur`) funguje jen v prohlížeči.** V telefonu z průsvitného kolečka zbude tvrdý kruh —
     záři proto kreslit jen při `Platform.OS === 'web'`, nebo jako radiální přechod v SVG (vzor `components/glass/backdrop.tsx`).
+30. **NFC na iPhonu: „Zrušit" v systémovém okně je chyba `UserCancel` s PRÁZDNOU zprávou.** `lib/nfc.native.ts` ji musí
+    poznat přes `instanceof nfcModule.NfcError.UserCancel`, ne podle textu — jinak se zrušení bere jako timeout a okno
+    „Připraveno ke skenování" vyskakuje znovu (až 150×). Opraveno 12. 12. 2026, platí od buildu 56/50.
+31. **Obecný sken trenéra** (`Načíst QR kód` v Docházce, `Naskenovat QR` na obrazovce QR → `attendance?scan=…`) rozlišuje
+    kód podle tvaru: odkaz `/api/ticket/<id>?t=<podpis>` → `POST /api/staff/ticket/scan` (jen čtení, nic se neodbavuje),
+    odkaz s `qr-claim` → hláška „QR pro děti", cokoli jiného → první lekce zdarma (`TRIAL-…`).
 
 ## 7. Deploy — rychlá tabulka
 
