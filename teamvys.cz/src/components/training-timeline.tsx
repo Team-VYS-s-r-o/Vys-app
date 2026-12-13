@@ -14,7 +14,7 @@ import { ProgramMascot, mascotClipFor, mascotDwellSeconds, type MascotClip } fro
 
 const EASE = [0.22, 1, 0.36, 1] as const;
 
-export type DialPhase = { from: number; to: number; title: string; text: string; color: string; /** Klip kocoura; bez něj se vybere podle názvu části. */ clip?: MascotClip };
+export type DialPhase = { from: number; to: number; title: string; text: string; color: string; /** Klip kočky; bez něj se vybere podle názvu části. */ clip?: MascotClip };
 
 const clipOf = (phase: DialPhase) => phase.clip ?? mascotClipFor(phase.title);
 
@@ -27,7 +27,7 @@ const TRAINING_PHASES: DialPhase[] = [
 ];
 
 const AUTO_MS = 3400;
-/** S kocourem přepíná část konec jeho klipu; tohle je jen pojistka, kdyby se video nenačetlo. */
+/** S kočkou přepíná část konec jejího klipu; tohle je jen pojistka, kdyby se video nenačetlo. */
 const MASCOT_FALLBACK_MS = 6500;
 
 /** Čas na hodinách: začátek akce + minuty od začátku → „15:05". */
@@ -56,7 +56,7 @@ export function PhaseDial({
   clockStart?: number;
   /** Hodně částí: řádky jsou nízké a popis má jen vybraná. */
   compact?: boolean;
-  /** Uprostřed místo času kocour, který dělá to, co se v dané části děje (workshop). */
+  /** Uprostřed místo času kočka, která dělá to, co se v dané části děje (workshop). */
   mascot?: boolean;
 }) {
   const PHASES = phases;
@@ -150,7 +150,7 @@ export function PhaseDial({
         {mascot ? (
           <>
             <div aria-hidden className="pointer-events-none absolute inset-[13%] rounded-full bg-[radial-gradient(circle_at_50%_36%,rgba(255,255,255,0.2),rgba(255,255,255,0.05)_58%,transparent_74%)]" />
-            {/* Kolik minut část trvá: velké číslo za kocourem, jen jako podklad. */}
+            {/* Kolik minut část trvá: velké číslo za kočkou, jen jako podklad. */}
             <div aria-hidden className="pointer-events-none absolute inset-0 flex items-center justify-center opacity-[0.26]" style={{ containerType: 'inline-size' }}>
               <motion.span
                 key={`big-${active}`}
@@ -172,7 +172,7 @@ export function PhaseDial({
                 {phase.to - phase.from}
               </motion.span>
             </div>
-            {/* Bez pilulky pod nohama má kocour víc místa: je o kousek větší a stojí níž. */}
+            {/* Bez pilulky pod nohama má kočka víc místa: je o kousek větší a stojí níž. */}
             <div className="pointer-events-none absolute -inset-[1%] translate-y-[2.5%]">
               <ProgramMascot
                 clip={clipOf(phase)}

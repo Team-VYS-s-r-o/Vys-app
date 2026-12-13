@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from 'react';
 
 /**
- * Kocour uprostřed ciferníku programu: ke každé části krátké video s průhledným
+ * Kočka (maskot z reelů) uprostřed ciferníku programu: ke každé části krátké video s průhledným
  * pozadím (rozcvička, salto, merch…). Klip se vybírá podle názvu části, takže
  * funguje i u workshopu založeného v adminu.
  *
@@ -36,7 +36,7 @@ export function mascotClipFor(title: string): MascotClip {
 const base = (clip: MascotClip) => `/workshopy/program/${clip}`;
 
 /** Délka klipů v sekundách — podle ní jede proužek pod vybraným řádkem. */
-const DWELL_S: Record<MascotClip, number> = { hello: 4.5, warm: 4.4, show: 4.7, workshop: 4.3, challenge: 5, stretch: 5, merch: 4.8 };
+const DWELL_S: Record<MascotClip, number> = { hello: 4.5, warm: 4.3, show: 4.7, workshop: 4.3, challenge: 5, stretch: 5, merch: 4.9 };
 export const mascotDwellSeconds = (clip: MascotClip) => DWELL_S[clip];
 
 const SIZE = 560;
@@ -62,7 +62,7 @@ void main() {
 }`;
 
 /** Připraví plátno; vrátí funkci, která na něj nakreslí aktuální snímek videa, nebo null bez WebGL. */
-function createPainter(canvas: HTMLCanvasElement) {
+export function createPainter(canvas: HTMLCanvasElement) {
   const gl = canvas.getContext('webgl', { alpha: true, premultipliedAlpha: true, antialias: false });
   if (!gl) return null;
 

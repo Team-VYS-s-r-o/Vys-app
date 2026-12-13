@@ -2,8 +2,9 @@
 
 import { animate, motion, useInView, useReducedMotion, useScroll, useTransform, type MotionValue } from 'framer-motion';
 import { Check } from 'lucide-react';
-import { useEffect, useRef, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 
+import { createPainter } from '@/components/program-mascot';
 import { SceneRows } from '@/components/scene-rows';
 
 /**
@@ -102,12 +103,196 @@ export function AboutManifesto({ text }: { text: string }) {
 
 /* ---------- pilíře se scénou ---------- */
 
+const STEP_LABELS = ['Pády', 'Koordinace', 'Přeskoky', 'Salta'];
+const STEPS_HEIGHT = 180;
+const STEPS_GAP = 8;
+/** Strana plátna s kočkou. Kočka má dvě třetiny jeho výšky, chodidla jsou ve čtyřech pětinách (stejně jako v ciferníku). */
+const CAT_BOX = 124;
+const CAT_FEET = 0.8;
+const STEPS_LENGTH = 7.417;
+/** Kdy je kočka v klipu ve vzduchu (s): během toho se posune o schod dál. Čísla vypisuje `steps.py`, ze kterého klip vzniká. */
+const STEPS_AIR: [number, number][] = [
+  [0.833, 1.292],
+  [2.292, 2.75],
+  [4.833, 5.958],
+];
+/** O kolik px se let prohne nahoru navíc k výskoku, který je v klipu — ať kočka na schod dopadá shora. */
+const STEPS_ARC = [24, 24, 14];
+
 /**
- * Maskot (růžová kočka) skáče po schodech od pádů k saltům; na každém schodu, kam dopadne, se rozsvítí.
- * Před odrazem se přikrčí, při dopadu se pruží, poslední skok je salto. (David 13. 12. 2026: kočka, ne logo.)
+ * Maskot (růžová kočka z reelů) skáče po schodech od pádů k saltům a opravdu se hýbe: přikrčí se,
+ * vyskočí, dopadne, na poslední schod udělá salto vzad. Na každém schodu, kam dopadne, se rozsvítí.
+ * (David 13. 12. 2026: „ať se hýbe skutečně, ne jen obrázek“.)
+ *
+ * Pohyb těla je video `public/maskot-schody.mp4` (stejný formát jako klipy ciferníku: nahoře barva,
+ * dole maska, průhlednost skládá WebGL). Kočka v něm skáče na místě; posun po schodech a rozsvěcení
+ * se počítá z času videa, takže se nikdy nerozejdou. Když video nejde (režim nízké spotřeby, bez WebGL),
+ * `onFail` přepne na kreslenou verzi s obrázkem.
  */
+function SceneStepsVideo({ onFail }: { onFail: () => void }) {
+  const boxRef = useRef<HTMLDivElement | null>(null);
+  const catRef = useRef<HTMLDivElement | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const barRefs = useRef<(HTMLDivElement | null)[]>([]);
+  const failRef = useRef(onFail);
+  failRef.current = onFail;
+
+  useEffect(() => {
+    const box = boxRef.current;
+    const cat = catRef.current;
+    const canvas = canvasRef.current;
+    const video = videoRef.current;
+    if (!box || !cat || !canvas || !video) return;
+    let painter = createPainter(canvas);
+    if (!painter) {
+      failRef.current();
+      return;
+    }
+
+    let width = box.clientWidth;
+    let lastTime = -1;
+    let painted = false;
+    let frame = 0;
+    let watchdog = 0;
+    const lit = STEP_LABELS.map(() => false);
+
+    const place = (t: number) => {
+      const total = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : STEPS_LENGTH;
+      let pos = 0;
+      let lift = 0;
+      for (let i = 0; i < STEPS_AIR.length; i++) {
+        const [from, to] = STEPS_AIR[i];
+        if (t >= to) {
+          pos = i + 1;
+          continue;
+        }
+        if (t > from) {
+          const u = (t - from) / (to - from);
+          pos = i + u;
+          lift = STEPS_ARC[i] * 4 * u * (1 - u);
+        }
+        break;
+      }
+      const bar = (width - STEPS_GAP * (STEP_LABELS.length - 1)) / STEP_LABELS.length;
+      const x = pos * (bar + STEPS_GAP) + bar / 2 - CAT_BOX / 2;
+      const y = STEPS_HEIGHT * (0.4 + 0.2 * pos) + lift - CAT_BOX * (1 - CAT_FEET);
+      cat.style.transform = `translate3d(${x.toFixed(1)}px, ${(-y).toFixed(1)}px, 0)`;
+      cat.style.opacity = String(Math.max(0, Math.min(1, t / 0.3, (total - t) / 0.35)));
+      const landed = [0.15, STEPS_AIR[0][1], STEPS_AIR[1][1], STEPS_AIR[2][1]];
+      landed.forEach((at, i) => {
+        const on = t >= at - 0.03 && t < total - 0.3;
+        if (on === lit[i]) return;
+        lit[i] = on;
+        const el = barRefs.current[i];
+        if (el) el.style.opacity = on ? '1' : '0';
+      });
+    };
+
+    const tick = () => {
+      frame = requestAnimationFrame(tick);
+      if (!painter || video.readyState < 2 || video.videoWidth === 0) return;
+      const t = video.currentTime;
+      if (t === lastTime) return;
+      if (!painter.paint(video)) return;
+      lastTime = t;
+      painted = true;
+      place(t);
+    };
+
+    const start = () => {
+      if (!video.getAttribute('src')) {
+        // iPhone pustí video bez dotyku jen ztlumené a „inline" — React atribut muted do stránky nezapíše.
+        video.muted = true;
+        video.defaultMuted = true;
+        video.setAttribute('muted', '');
+        video.setAttribute('playsinline', '');
+        video.src = '/maskot-schody.mp4';
+        video.load();
+      }
+      video.play().catch((error: { name?: string }) => {
+        if (error?.name === 'NotAllowedError' || error?.name === 'NotSupportedError') failRef.current();
+      });
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(tick);
+      window.clearTimeout(watchdog);
+      if (!painted) watchdog = window.setTimeout(() => (painted ? undefined : failRef.current()), 6000);
+    };
+    const stop = () => {
+      video.pause();
+      cancelAnimationFrame(frame);
+      window.clearTimeout(watchdog);
+    };
+
+    // Video běží jen, když je scéna vidět; načte se až těsně před tím.
+    const seen = new IntersectionObserver(([entry]) => (entry.isIntersecting ? start() : stop()), { rootMargin: '120px 0px' });
+    seen.observe(box);
+    const resized = new ResizeObserver(() => {
+      width = box.clientWidth;
+      if (painted) place(video.currentTime);
+    });
+    resized.observe(box);
+    const failed = () => failRef.current();
+    const lost = (event: Event) => {
+      event.preventDefault();
+      painter = null;
+    };
+    const restored = () => {
+      painter = createPainter(canvas);
+      lastTime = -1;
+    };
+    video.addEventListener('error', failed);
+    canvas.addEventListener('webglcontextlost', lost);
+    canvas.addEventListener('webglcontextrestored', restored);
+    return () => {
+      stop();
+      seen.disconnect();
+      resized.disconnect();
+      video.removeEventListener('error', failed);
+      canvas.removeEventListener('webglcontextlost', lost);
+      canvas.removeEventListener('webglcontextrestored', restored);
+    };
+  }, []);
+
+  return (
+    <div ref={boxRef} className="relative h-[284px] w-full max-w-[380px]">
+      <div className="absolute inset-x-0 bottom-0 flex items-end gap-2" style={{ height: STEPS_HEIGHT }}>
+        {STEP_LABELS.map((step, i) => (
+          <div key={step} className="relative flex-1" style={{ height: `${40 + i * 20}%` }}>
+            <div className="absolute inset-0 rounded-t-2xl rounded-b-md border border-white/10 bg-white/[0.05]" />
+            <div
+              ref={(el) => {
+                barRefs.current[i] = el;
+              }}
+              className="absolute inset-0 rounded-t-2xl rounded-b-md bg-gradient-to-t from-brand-purple to-[#F12BB3] transition-opacity duration-300 ease-out"
+              style={{ opacity: 0 }}
+            />
+            <span className="absolute inset-x-0 bottom-3 text-center text-[11px] font-black leading-none text-white sm:text-sm">{step}</span>
+          </div>
+        ))}
+      </div>
+      <div ref={catRef} aria-hidden className="pointer-events-none absolute bottom-0 left-0 will-change-transform" style={{ width: CAT_BOX, height: CAT_BOX, opacity: 0 }}>
+        <canvas ref={canvasRef} width={400} height={400} className="h-full w-full drop-shadow-[0_8px_14px_rgba(0,0,0,0.5)]" />
+      </div>
+      {/* Video je jen zdroj snímků pro plátno — samo vidět není (obsahuje barvu a masku pod sebou). */}
+      <video ref={videoRef} muted playsInline loop preload="none" className="pointer-events-none absolute left-0 top-0 h-px w-px opacity-0" />
+    </div>
+  );
+}
+
 function SceneSteps() {
-  const steps = ['Pády', 'Koordinace', 'Přeskoky', 'Salta'];
+  const reduced = useReducedMotion();
+  const [drawn, setDrawn] = useState(false);
+  if (reduced || drawn) return <SceneStepsDrawn />;
+  return <SceneStepsVideo onFail={() => setDrawn(true)} />;
+}
+
+/**
+ * Záloha pro telefony, které video nepustí: obrázek kočky skáče po schodech kreslenou animací —
+ * před odrazem se přikrčí, při dopadu se pruží, poslední skok je salto.
+ */
+function SceneStepsDrawn() {
+  const steps = STEP_LABELS;
   const loop = { duration: 6.5, repeat: Infinity };
   const times = [0, 0.1, 0.19, 0.28, 0.38, 0.47, 0.56, 0.66, 0.75, 0.84, 0.94, 1];
   const land = [0.02, 0.28, 0.56, 0.84];
@@ -116,7 +301,7 @@ function SceneSteps() {
   const squashY = [1, 1, 0.86, 1.08, 1, 1, 0.88, 1, 1, 0.86, 1.08, 1, 1, 0.88, 1, 1, 0.86, 1.08, 1, 1];
   const squashX = [1, 1, 1.1, 0.94, 1, 1, 1.08, 1, 1, 1.1, 0.94, 1, 1, 1.08, 1, 1, 1.1, 0.94, 1, 1];
   return (
-    <div className="relative h-[264px] w-full max-w-[380px]">
+    <div className="relative h-[284px] w-full max-w-[380px]">
       <div className="absolute inset-x-0 bottom-0 flex h-[180px] items-end gap-2">
         {steps.map((step, i) => (
           <div key={step} className="relative flex-1" style={{ height: `${40 + i * 20}%` }}>
