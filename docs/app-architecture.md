@@ -684,3 +684,17 @@ v bloku „Příspěvky od nadací“, tabulka `foundation_requests` (migrace `2
   `POST /api/admin/foundation-requests/:id/action` (`approve | reject | funds | cancel | resend | resync`),
   `GET|PUT /api/admin/foundation-settings`.
 - Rodič dostane zprávu do zvonečku, push i e-mail při odeslání, schválení a zamítnutí (`notifyParentAboutFoundation`).
+- **Víc klubů:** žádost patří organizaci produktu (`product.org_id`). Admin endpointy filtrují podle `adminOrgId`.
+  Nastavení i číslo účtu má každý klub vlastní a peníze od nadace jdou rovnou klubu.
+  Cizí klub má v PDF jméno, IČO, město a e-mail z `organizations`. Team VYS má pevné údaje `VYS_CONFIRMATION_ISSUER`.
+- **Admin** (`~/Desktop/aplikacevys.cz`): Finance → Nadace, `src/components/admin/foundations-section.tsx`.
+  Obsahuje nastavení a seznam žádostí s akcemi. Stav se ukazuje jen jako text, bez bublin.
+- **Appka** (`~/Desktop/vys-aplikace`):
+  - v pokladně pod Zaplatit je odkaz `components/payment/foundation-request.tsx` (formulář, napojený v `checkout-sheet(.web).tsx`);
+  - v Platbách je karta `components/parent/foundation-requests-card.tsx`;
+  - nákupy `foundation-*` nemají pojišťovnu ani storno a nepočítají se do „Uhrazeno“.
+  - EAS Update tam není, takže na telefony se to dostane až s dalším buildem v obchodech.
+- **Chybí:**
+  - ruční zápis žádosti, kterou rodina podala rovnou u Patrona (bez naší appky);
+  - automatické párování plateb z banky (Air Bank nemá API, cesta je Fio);
+  - upomínka, když peníze dlouho nejdou.
