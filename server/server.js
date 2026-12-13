@@ -1363,6 +1363,8 @@ async function finalizePaymentIntent(paymentIntent) {
   if (metadata.nfc_fee === '1') return finalizeNfcFeePayment(paymentIntent);
   // Nákup dárkového poukazu — není to nákup kroužku, nemá dítě ani produkt.
   if (metadata.gift_voucher_purchase === '1') return finalizeGiftVoucherPurchase(paymentIntent);
+  // Klub si dokoupil SMS kredit — není to nákup rodiče, jen připsání do knihy.
+  if (metadata.sms_credit === '1') return finalizeSmsCreditPurchase(paymentIntent);
 
   const row = purchaseRowFromPaymentIntent(paymentIntent, metadata, 'Zaplaceno');
   const { data: existingPurchase, error: existingPurchaseError } = await supabase
@@ -5103,7 +5105,7 @@ async function nfcFeeReminderForParticipant({ participantId, orgId, profile, dry
 
   const texts = nfcFeeReminderTexts(state);
   const orgName = orgSignatureName(state.org?.name);
-  const smsText = smsPlainText(`${orgName}: ${texts.smsBody}`).slice(0, 318);
+  const smsText = smsTextFor(orgName, texts.smsBody);
   const phone = (await resolveParentSmsNumbers([parentProfileId])).get(parentProfileId) || null;
 
   if (dryRun) {
@@ -5135,7 +5137,7 @@ async function nfcFeeReminderForParticipant({ participantId, orgId, profile, dry
   const pushed = await sendExpoPushToProfiles([parentProfileId], texts.title, texts.body);
   let smsSent = false;
   if (wantSms && phone) {
-    smsSent = (await sendSmsToParents([parentProfileId], orgName, texts.smsBody)) > 0;
+    smsSent = (await sendSmsToParents([parentProfileId], orgName, texts.smsBody, { orgId, sentBy: profile.id, label: 'Upomínka kartičky' })) > 0;
   }
   const createdAt = new Date().toISOString();
   const { error: logError } = await supabase.from('nfc_fee_reminders').insert({
@@ -5167,9 +5169,16 @@ app.post('/api/admin/nfc/fee-reminders', asyncRoute(async (request, response) =>
   }
 
   const dryRun = request.body.dryRun === true;
-  const smsAvailable = smsConfigured() && orgId === VYS_ORG_ID;
+  const smsAvailable = smsConfigured();
   const wantSms = request.body.sendSms === true;
-  if (wantSms && !smsAvailable) throw httpError('SMS brána pro tvou organizaci není zapojená.', 400);
+  if (wantSms && !smsAvailable) throw httpError('SMS brána teď není zapojená.', 400);
+  if (wantSms && !dryRun && smsUsesCredit(orgId)) {
+    // Upomínka má nejvýš 2 kredity na dítě — stačí hrubá kontrola předem.
+    const balance = await smsCreditBalance(orgId);
+    if (balance < participantIds.length * 2) {
+      throw httpError(`Na SMS upomínky nestačí kredit: potřeba až ${participantIds.length * 2}, zbývá ${balance}. Kredit dokoupíte ve Zprávách.`, 402);
+    }
+  }
   if (wantSms && !dryRun) {
     const pragueHour = Math.floor(pragueNowMinutes() / 60);
     if (pragueHour < 8 || pragueHour >= 21) {
@@ -6719,6 +6728,14 @@ app.post('/api/admin/broadcasts', asyncRoute(async (request, response) => {
 
   if (parentProfileIds.length === 0) throw httpError('Žádný z vybraných příjemců nepatří k tvé organizaci.', 403);
 
+  // SMS jen na výslovné přání (stojí peníze) a jen se zapojenou bránou. Team VYS
+  // platí bránu přímo, cizí klub z předplaceného kreditu — ten se ověří dřív,
+  // než cokoli odejde.
+  const smsAvailable = smsConfigured();
+  const wantSms = request.body.sendSms === true && smsAvailable;
+  const smsTitle = wantSms ? await smsTitleForOrg(orgId, title) : title;
+  if (wantSms) assertSmsCredit(await smsQuote(orgId, parentProfileIds, smsTitle, body));
+
   const senderName = profile.name || 'Organizace';
   const nowIso = new Date().toISOString();
 
@@ -6760,13 +6777,9 @@ app.post('/api/admin/broadcasts', asyncRoute(async (request, response) => {
     emailed = await emailBroadcastToParents(parentProfileIds, title, body, orgId);
   }
 
-  // SMS jen na výslovné přání (stojí peníze) a jen se zapojenou bránou.
-  // Brána je zatím globální (kredit Team VYS) → cizí organizace SMS nemají;
-  // per-org brána se doplní, až o ni některá org požádá.
-  const smsAvailable = smsConfigured() && orgId === VYS_ORG_ID;
   let smsSent = 0;
-  if (request.body.sendSms === true && smsAvailable) {
-    smsSent = await sendSmsToParents(parentProfileIds, title, body);
+  if (wantSms) {
+    smsSent = await sendSmsToParents(parentProfileIds, smsTitle, body, { orgId, sentBy: profile.id, label: title });
   }
 
   response.status(201).json({
@@ -6894,14 +6907,105 @@ async function resolveParentSmsNumbers(parentProfileIds) {
   return phoneByProfile;
 }
 
-async function sendSmsToParents(parentProfileIds, title, body) {
+// ── SMS kredit klubů ─────────────────────────────────────────────────────────
+// SMS cizích organizací jdou přes naši bránu (jeden účet BulkGate) a klub je
+// platí předplaceným kreditem: 1 kredit = 1 SMS do 160 znaků, delší (do 306) = 2.
+// Zůstatek je součet knihy `org_sms_ledger`. Team VYS kredit nemá, bránu platí přímo.
+// Ceny balíčků se mění jen tady — admin si je načítá ze serveru.
+const SMS_CREDIT_PACKS = [
+  { key: 's', credits: 100, priceCzk: 190 },
+  { key: 'm', credits: 300, priceCzk: 490 },
+  { key: 'l', credits: 1000, priceCzk: 1490 },
+];
+// SMS v ceně předplatného: připíšou se klubu s každou zaplacenou fakturou za software.
+// 0 = vypnuto (rozhodnutí o ceníku zatím nepadlo).
+const SMS_PLAN_CREDITS_PER_INVOICE = 0;
+const SMS_MAX_CHARS = 306; // dva spojené segmenty po 153 znacích
+
+function smsSegments(text) {
+  return text.length <= 160 ? 1 : Math.ceil(text.length / 153);
+}
+
+function smsTextFor(title, body) {
+  return smsPlainText(`${title}: ${body}`).slice(0, SMS_MAX_CHARS);
+}
+
+function smsUsesCredit(orgId) {
+  return Boolean(orgId) && String(orgId) !== VYS_ORG_ID;
+}
+
+/** Cizí klub: SMS začíná jeho názvem (odesílatel je obecné číslo brány). */
+async function smsTitleForOrg(orgId, title) {
+  if (!smsUsesCredit(orgId)) return title;
+  const brand = await emailBrandForOrg(orgId);
+  return brand?.name ? `${brand.name} - ${title}` : title;
+}
+
+async function smsCreditBalance(orgId) {
+  const { data, error } = await supabase.rpc('teamvys_sms_balance', { p_org: orgId });
+  if (error) throw error;
+  return Number(data) || 0;
+}
+
+async function addSmsCredits({ orgId, credits, id, kind, note, amountCzk = null, createdBy = null }) {
+  const amount = Math.round(Number(credits) || 0);
+  if (!orgId || amount <= 0 || !id) return false;
+  const { error } = await supabase.from('org_sms_ledger').upsert({
+    id,
+    org_id: orgId,
+    delta: amount,
+    kind,
+    note: note || null,
+    amount_czk: amountCzk,
+    created_by: createdBy,
+  }, { onConflict: 'id', ignoreDuplicates: true });
+  if (error) throw error;
+  return true;
+}
+
+// Kolik kreditů by zpráva stála a jestli na ni klub má. Volá se PŘED odesláním
+// čehokoli, aby zpráva neodešla do appky a SMS pak spadla na kreditu.
+async function smsQuote(orgId, parentProfileIds, title, body) {
+  const phoneByProfile = await resolveParentSmsNumbers(parentProfileIds);
+  const numbers = new Set(phoneByProfile.values()).size;
+  const segments = smsSegments(smsTextFor(title, body));
+  if (!smsUsesCredit(orgId)) return { numbers, segments, credits: 0, balance: null, enough: true };
+  const credits = numbers * segments;
+  const balance = await smsCreditBalance(orgId);
+  return { numbers, segments, credits, balance, enough: balance >= credits };
+}
+
+function assertSmsCredit(quote) {
+  if (quote.enough) return;
+  throw httpError(`Na SMS nestačí kredit: zpráva potřebuje ${quote.credits}, zbývá ${quote.balance}. Kredit dokoupíte ve Zprávách.`, 402);
+}
+
+// `options.orgId` cizího klubu = odeslání se strhne z jeho kreditu (a co brána
+// nepřijme, vrátí se). Bez orgId nebo pro Team VYS se nic neúčtuje.
+async function sendSmsToParents(parentProfileIds, title, body, options = {}) {
   if (!smsConfigured() || parentProfileIds.length === 0) return 0;
   const phoneByProfile = await resolveParentSmsNumbers(parentProfileIds);
   const numbers = Array.from(new Set(phoneByProfile.values()));
   if (numbers.length === 0) return 0;
 
-  // Max 2 segmenty (318 znaků) — delší text patří do appky a e-mailu.
-  const text = smsPlainText(`${title}: ${body}`).slice(0, 318);
+  // Max 2 segmenty — delší text patří do appky a e-mailu.
+  const text = smsTextFor(title, body);
+
+  const charged = smsUsesCredit(options.orgId);
+  const segments = smsSegments(text);
+  let spendId = null;
+  if (charged) {
+    spendId = `send-${crypto.randomUUID()}`;
+    const { data: balanceAfter, error: spendError } = await supabase.rpc('teamvys_sms_spend', {
+      p_org: options.orgId,
+      p_credits: numbers.length * segments,
+      p_id: spendId,
+      p_note: `${smsPlainText(options.label || title).slice(0, 80)} · ${numbers.length}× SMS`,
+      p_by: options.sentBy || null,
+    });
+    if (spendError) throw spendError;
+    if (!(Number(balanceAfter) >= 0)) return 0; // kredit nestačí → neposíláme nic
+  }
 
   let sent = 0;
   for (let i = 0; i < numbers.length; i += 8) {
@@ -6932,6 +7036,16 @@ async function sendSmsToParents(parentProfileIds, title, body) {
     }));
     sent += results.filter(Boolean).length;
   }
+  if (charged && sent < numbers.length) {
+    // Co brána nepřijala, klub neplatí.
+    await addSmsCredits({
+      orgId: options.orgId,
+      credits: (numbers.length - sent) * segments,
+      id: `refund-${spendId}`,
+      kind: 'refund',
+      note: `Nedoručeno ${numbers.length - sent}× SMS — vráceno`,
+    }).catch((refundError) => console.error('SMS credit refund failed:', refundError?.message || refundError));
+  }
   return sent;
 }
 
@@ -6941,6 +7055,141 @@ async function sendSmsToParents(parentProfileIds, title, body) {
 // ve frontě je — sám žádné číslo ani text nepřijímá, proto může být veřejný:
 // bez přístupu do databáze přes něj nikdo SMS neodešle. Mimo 8–21 h nic
 // neposílá (lidem v noci nepíšeme), fronta počká na další zavolání.
+async function finalizeSmsCreditPurchase(paymentIntent) {
+  requireServices();
+  const metadata = paymentIntent.metadata || {};
+  const orgId = optionalString(metadata.org_id);
+  const pack = SMS_CREDIT_PACKS.find((item) => item.key === metadata.sms_pack);
+  // Kredity se berou z balíčku na serveru; metadata jsou jen pojistka, kdyby se ceník mezitím změnil.
+  const credits = Math.round(Number(metadata.sms_credits) || 0) || pack?.credits || 0;
+  if (!orgId || credits <= 0) {
+    console.error('SMS credit purchase without org or credits:', paymentIntent.id);
+    return null;
+  }
+  await addSmsCredits({
+    orgId,
+    credits,
+    id: `stripe-${paymentIntent.id}`,
+    kind: 'purchase',
+    note: `Nákup ${credits} SMS`,
+    amountCzk: Number(paymentIntent.amount_received ?? paymentIntent.amount ?? 0) / 100,
+    createdBy: optionalString(metadata.admin_id) || null,
+  });
+  return { orgId, credits };
+}
+
+// Karta „SMS kredit" ve Zprávách adminu: zůstatek, spotřeba, balíčky, poslední pohyby.
+app.get('/api/admin/sms/credit', asyncRoute(async (request, response) => {
+  requireServices();
+  const profile = await requireAdmin(request);
+  const orgId = await adminOrgId(profile);
+  const usesCredit = smsUsesCredit(orgId);
+  if (!usesCredit) {
+    response.json({ available: smsConfigured(), usesCredit: false, balance: null, sentThisMonth: 0, packs: [], history: [] });
+    return;
+  }
+  const monthStart = new Date();
+  monthStart.setUTCDate(1);
+  monthStart.setUTCHours(0, 0, 0, 0);
+  const [balance, historyResult, monthResult] = await Promise.all([
+    smsCreditBalance(orgId),
+    supabase.from('org_sms_ledger').select('id,delta,kind,note,amount_czk,created_at').eq('org_id', orgId).order('created_at', { ascending: false }).limit(30),
+    supabase.from('org_sms_ledger').select('delta,kind').eq('org_id', orgId).in('kind', ['send', 'refund']).gte('created_at', monthStart.toISOString()).limit(1000),
+  ]);
+  if (historyResult.error) throw historyResult.error;
+  if (monthResult.error) throw monthResult.error;
+  const sentThisMonth = Math.max(0, -(monthResult.data || []).reduce((sum, row) => sum + Number(row.delta || 0), 0));
+  response.json({
+    available: smsConfigured(),
+    usesCredit: true,
+    balance,
+    sentThisMonth,
+    packs: SMS_CREDIT_PACKS,
+    history: (historyResult.data || []).map((row) => ({
+      id: row.id,
+      delta: Number(row.delta) || 0,
+      kind: row.kind,
+      note: row.note || '',
+      amountCzk: row.amount_czk === null ? null : Number(row.amount_czk),
+      createdAt: row.created_at,
+    })),
+  });
+}));
+
+// Dokoupení kreditu: jednorázová platba kartou na platformním Stripe (platí klub nám).
+app.post('/api/admin/sms/credit/checkout', asyncRoute(async (request, response) => {
+  requireServices();
+  requireStripe();
+  const profile = await requireAdmin(request);
+  const orgId = await adminOrgId(profile);
+  if (!smsUsesCredit(orgId)) throw httpError('Team VYS platí SMS bránu přímo, kredit nepotřebuje.', 400);
+  const pack = SMS_CREDIT_PACKS.find((item) => item.key === optionalString(request.body.pack));
+  if (!pack) throw httpError('Neznámý balíček SMS.', 400);
+  const successUrl = requiredString(request.body.successUrl, 'successUrl');
+  const cancelUrl = requiredString(request.body.cancelUrl, 'cancelUrl');
+
+  const { data: org, error: orgError } = await supabase.from('organizations').select('id,name,contact_email').eq('id', orgId).maybeSingle();
+  if (orgError) throw orgError;
+  if (!org) throw httpError('Organizace nenalezena.', 404);
+
+  const metadata = {
+    sms_credit: '1',
+    org_id: orgId,
+    sms_pack: pack.key,
+    sms_credits: String(pack.credits),
+    admin_id: profile.id,
+  };
+  const buyerEmail = normalizedEmail(org.contact_email) || normalizedEmail(profile.email);
+  // Záměrně BEZ `customer: org.stripe_customer_id`: faktura na zákazníka s předplatným
+  // by přes invoice.paid přepsala konec předplatného klubu (handleOrgInvoicePaid).
+  const sessionParams = {
+    mode: 'payment',
+    locale: 'cs',
+    success_url: successUrl,
+    cancel_url: cancelUrl,
+    ...(buyerEmail ? { customer_email: buyerEmail } : {}),
+    metadata,
+    // Webhook poslouchá payment_intent.succeeded — metadata musí být i na intentu.
+    payment_intent_data: { metadata, description: `SMS kredit ${pack.credits} zpráv — ${org.name}` },
+    line_items: [{
+      quantity: 1,
+      price_data: {
+        currency: 'czk',
+        unit_amount: pack.priceCzk * 100,
+        product_data: { name: `SMS kredit — ${pack.credits} zpráv`, description: `Organizace ${org.name}` },
+      },
+    }],
+  };
+  let session;
+  try {
+    // Faktura ze Stripe jako doklad pro klub.
+    session = await stripe.checkout.sessions.create({ ...sessionParams, invoice_creation: { enabled: true } });
+  } catch (invoiceError) {
+    // Omezený klíč nemusí smět faktury — platba pak proběhne jen s potvrzením o zaplacení.
+    if (invoiceError?.type !== 'StripePermissionError') throw invoiceError;
+    console.error('SMS credit checkout: invoice_creation not permitted, retrying without it.');
+    session = await stripe.checkout.sessions.create(sessionParams);
+  }
+  response.json({ url: session.url });
+}));
+
+// Návrat z platby: připíše kredit hned (webhook může dorazit o chvíli později; obojí je idempotentní).
+app.post('/api/admin/sms/credit/confirm', asyncRoute(async (request, response) => {
+  requireServices();
+  requireStripe();
+  const profile = await requireAdmin(request);
+  const orgId = await adminOrgId(profile);
+  const sessionId = requiredString(request.body.sessionId, 'sessionId');
+  const session = await stripe.checkout.sessions.retrieve(sessionId, { expand: ['payment_intent'] });
+  if (session.metadata?.sms_credit !== '1' || session.metadata?.org_id !== orgId) throw httpError('Platba nepatří k tvé organizaci.', 404);
+  let credited = false;
+  if (session.payment_status === 'paid' && session.payment_intent && typeof session.payment_intent === 'object' && session.payment_intent.status === 'succeeded') {
+    await finalizeSmsCreditPurchase(session.payment_intent);
+    credited = true;
+  }
+  response.json({ credited, balance: await smsCreditBalance(orgId) });
+}));
+
 async function bulkgateCreditInfo() {
   try {
     const response = await fetch('https://portal.bulkgate.com/api/2.0/advanced/info', {
@@ -9865,6 +10114,12 @@ app.post('/api/coordinator/broadcasts', asyncRoute(async (request, response) => 
   const recipientIds = requestedIds.filter((id) => allowed.has(id));
   if (recipientIds.length === 0) throw httpError('Žádný z vybraných příjemců nepatří do tvého kraje.', 403);
 
+  // SMS jen rodičům a na výslovné přání; cizí klub platí z kreditu (ověří se předem).
+  const smsAvailable = smsConfigured() && target === 'parents';
+  const wantSms = request.body.sendSms === true && smsAvailable;
+  const smsTitle = wantSms ? await smsTitleForOrg(coordinator.orgId, title) : title;
+  if (wantSms) assertSmsCredit(await smsQuote(coordinator.orgId, recipientIds, smsTitle, body));
+
   const senderName = coordinator.name ? `${coordinator.name} · koordinátor` : 'Koordinátor kraje';
   const nowIso = new Date().toISOString();
   const broadcastTable = target === 'coaches' ? 'coach_broadcasts' : 'parent_broadcasts';
@@ -9891,12 +10146,9 @@ app.post('/api/coordinator/broadcasts', asyncRoute(async (request, response) => 
 
   const pushed = await sendExpoPushToProfiles(recipientIds, title, body);
 
-  // SMS jen rodičům, na výslovné přání (stojí peníze) a jen s připojenou
-  // bránou — zatím globální kredit Team VYS, stejné pravidlo jako u admina.
-  const smsAvailable = smsConfigured() && coordinator.orgId === VYS_ORG_ID && target === 'parents';
   let smsSent = 0;
-  if (request.body.sendSms === true && smsAvailable) {
-    smsSent = await sendSmsToParents(recipientIds, title, body);
+  if (wantSms) {
+    smsSent = await sendSmsToParents(recipientIds, smsTitle, body, { orgId: coordinator.orgId, sentBy: coordinator.id, label: title });
   }
 
   response.status(201).json({ ok: true, broadcastId: broadcast.id, recipients: recipientIds.length, pushed, smsSent, smsConfigured: smsAvailable, skipped: requestedIds.length - recipientIds.length });
@@ -12693,6 +12945,17 @@ async function handleOrgInvoicePaid(invoice) {
     .eq('id', org.id)
     .neq('subscription_status', 'exempt');
   if (error) throw error;
+
+  // SMS v ceně předplatného (vypnuto, dokud je SMS_PLAN_CREDITS_PER_INVOICE = 0).
+  if (SMS_PLAN_CREDITS_PER_INVOICE > 0 && invoice.id && Number(invoice.amount_paid) > 0) {
+    await addSmsCredits({
+      orgId: org.id,
+      credits: SMS_PLAN_CREDITS_PER_INVOICE,
+      id: `plan-${invoice.id}`,
+      kind: 'grant',
+      note: 'SMS v ceně předplatného',
+    }).catch((grantError) => console.error('SMS plan credit grant failed:', grantError?.message || grantError));
+  }
 }
 
 async function syncOrgSubscriptionStatus(subscription, isDeleted) {
