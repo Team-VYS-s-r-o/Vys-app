@@ -51,7 +51,7 @@ export function CookieConsent() {
             className="pointer-events-auto mx-auto flex max-w-3xl flex-col gap-3 rounded-2xl border border-white/[0.17] bg-[#15151D]/60 bg-[linear-gradient(135deg,rgba(255,255,255,0.085),rgba(255,255,255,0.02)_42%,rgba(255,255,255,0.05))] p-4 text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.22),inset_0_-1px_0_rgba(255,255,255,0.05),0_20px_60px_rgba(0,0,0,0.45)] md:flex-row md:items-center md:gap-5 md:p-5"
           >
             <p className="flex-1 text-sm leading-relaxed text-white/90">
-              <span className="font-bold text-white">🍪 Cookies.</span> Používáme nezbytné cookies pro chod webu a přihlášení. Volitelné
+              <span className="font-bold text-white">Cookies.</span> Používáme nezbytné cookies pro chod webu a přihlášení. Volitelné
               cookies nám pomáhají web zlepšovat.
             </p>
             <div className="flex shrink-0 gap-2">
@@ -126,7 +126,7 @@ export function ExitGuard() {
             onClick={stay}
             className="rounded-full bg-white px-5 py-2.5 text-sm font-bold text-[#0B0B10] transition hover:bg-white/90"
           >
-            Zůstávám 🐾
+            Zůstávám
           </button>
           <button
             type="button"

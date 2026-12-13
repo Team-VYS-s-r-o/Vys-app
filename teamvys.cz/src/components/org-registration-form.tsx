@@ -118,7 +118,7 @@ export function OrgRegistrationForm() {
           </>
         ) : finalizeState === 'failed' ? (
           <>
-            <h2 className="text-2xl font-black text-brand-ink">Platba proběhla ✅</h2>
+            <h2 className="text-2xl font-black text-brand-ink">Platba proběhla</h2>
             <p className="mt-3 text-sm text-brand-ink/80">
               Registraci dokončíme automaticky během chvilky. Vaše organizace teď čeká na schválení.
               Jakmile ji schválíme, dorazí vám e-mail a budete se moci přihlásit do administrace.
@@ -127,7 +127,7 @@ export function OrgRegistrationForm() {
           </>
         ) : (
           <>
-            <h2 className="text-2xl font-black text-brand-ink">Registrace dokončena 🎉</h2>
+            <h2 className="text-2xl font-black text-brand-ink">Registrace dokončena</h2>
             <p className="mt-3 text-sm text-brand-ink/80">
               {finalizedOrgName ? `Organizace ${finalizedOrgName} je založená.` : 'Organizace je založená.'}{' '}
               Vaše registrace teď čeká na schválení. Jakmile ji schválíme, dorazí vám e-mail

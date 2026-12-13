@@ -36,7 +36,7 @@ const KNOWLEDGE: KnowledgeEntry[] = [
     chip: 'Jak přidám dítě?',
     keywords: ['pridat dite', 'pridam dite', 'pridani ditete', 'nove dite', 'druhe dite', 'propojit dite', 'kod ditete', 'claim', 'sparovat', 'parovani', 'dite do aplikace', 'dite do uctu'],
     answer: [
-      'Dítě přidáš přímo v aplikaci Team VYS: přihlas se jako rodič a v sekci Děti klepni na Přidat dítě. 🐾',
+      'Dítě přidáš přímo v aplikaci Team VYS: přihlas se jako rodič a v sekci Děti klepni na Přidat dítě.',
       'Pokud už má dítě vlastní účastnický účet, propojíš ho jeho kódem dítěte — ten najde ve svém profilu v aplikaci. Můžeš mít pod sebou klidně víc dětí najednou.',
     ],
     links: [{ href: APP_URL, label: 'Otevřít aplikaci', external: true }],
@@ -47,7 +47,7 @@ const KNOWLEDGE: KnowledgeEntry[] = [
     chip: 'Kde koupím permanentku?',
     keywords: ['koupit', 'koupim', 'nakup', 'permanentka', 'permice', 'zaplatit krouzek', 'platba za krouzek', 'prihlasit na krouzek', 'prihlaska', 'objednat', 'cena', 'kolik stoji'],
     answer: [
-      'Všechny nákupy — permanentky na kroužky, tábory i workshopy s youtuberem — probíhají v aplikaci Team VYS. Vybereš dítě, zvolíš kroužek podle města a zaplatíš kartou. Potvrzení přijde hned. 💳',
+      'Všechny nákupy — permanentky na kroužky, tábory i workshopy s youtuberem — probíhají v aplikaci Team VYS. Vybereš dítě, zvolíš kroužek podle města a zaplatíš kartou. Potvrzení přijde hned.',
       'Permanentka má 10 nebo 15 vstupů a platí celý semestr. Na webu se neplatí — vše bezpečně v aplikaci přes platební bránu Stripe.',
     ],
     links: [
@@ -61,7 +61,7 @@ const KNOWLEDGE: KnowledgeEntry[] = [
     chip: 'Jak funguje účet účastníka?',
     keywords: ['ucastnik', 'ucet ditete', 'detsky ucet', 'xp', 'level', 'maskot', 'maskoti', 'odmeny', 'triky', 'qr trik', 'jak funguje aplikace pro dite'],
     answer: [
-      'Každé dítě má v aplikaci vlastní účastnický účet. Za tréninky a splněné triky sbírá XP, postupuje po levelech a odemyká nové maskoty. 🏅',
+      'Každé dítě má v aplikaci vlastní účastnický účet. Za tréninky a splněné triky sbírá XP, postupuje po levelech a odemyká nové maskoty.',
       'Na tréninku si nechá od trenéra naskenovat docházku, QR triky mu trenér schvaluje přímo v aplikaci. Ty jako rodič vidíš docházku, pokroky i platby přehledně u sebe.',
     ],
     followUps: ['attendance', 'add-child', 'nfc-card'],
@@ -71,7 +71,7 @@ const KNOWLEDGE: KnowledgeEntry[] = [
     chip: 'Jak se počítá docházka?',
     keywords: ['dochazka', 'dochazku', 'vstup', 'vstupy', 'zapsat trenink', 'kolik vstupu zbyva', 'zbyvajici vstupy', 'odecet vstupu'],
     answer: [
-      'Docházku zapisuje trenér na místě — dítěti se odečte jeden vstup z permanentky a rodiči se vše hned ukáže v aplikaci. 📲',
+      'Docházku zapisuje trenér na místě — dítěti se odečte jeden vstup z permanentky a rodiči se vše hned ukáže v aplikaci.',
       'Kolik vstupů zbývá, vidíš v aplikaci u digitální permanentky dítěte.',
     ],
     followUps: ['missed-training', 'nfc-card', 'buy-pass'],
@@ -81,7 +81,7 @@ const KNOWLEDGE: KnowledgeEntry[] = [
     chip: 'Co když dítě nepřijde?',
     keywords: ['nepřijde', 'neprijde', 'nemoc', 'nemocne', 'omluvit', 'omluva', 'nahrada', 'nahradit', 'propadne', 'zmeskany', 'chybet', 'absence'],
     answer: [
-      'Žádný stres — vstup nepropadá. 🙌 Permanentka má 10 nebo 15 vstupů a platí celý semestr, takže když dítě kvůli nemoci vynechá, vstup prostě využije na dalším tréninku.',
+      'Žádný stres — vstup nepropadá. Permanentka má 10 nebo 15 vstupů a platí celý semestr, takže když dítě kvůli nemoci vynechá, vstup prostě využije na dalším tréninku.',
       'Omlouvat se nemusíš, docházka se odečítá jen za skutečně odchozené tréninky.',
     ],
     followUps: ['attendance', 'buy-pass'],
@@ -91,7 +91,7 @@ const KNOWLEDGE: KnowledgeEntry[] = [
     chip: 'K čemu je NFC kartička?',
     keywords: ['nfc', 'karticka', 'kartička', 'cip', 'zaloha', 'zaloha 100', 'pipnuti', 'kartu'],
     answer: [
-      'NFC kartička slouží k rychlému zapsání docházky — dítě pípne u trenéra a je zapsáno. 🪪',
+      'NFC kartička slouží k rychlému zapsání docházky — dítě pípne u trenéra a je zapsáno.',
       'Kartičku vydává trenér oproti vratné záloze 100 Kč, kterou pohodlně zaplatíš v aplikaci. Stav kartičky (vydaná / vrácená) vidíš u dítěte v aplikaci.',
     ],
     followUps: ['attendance', 'buy-pass'],
@@ -101,7 +101,7 @@ const KNOWLEDGE: KnowledgeEntry[] = [
     chip: 'Zvládne to začátečník?',
     keywords: ['zacatecnik', 'zacina', 'nikdy necvicil', 'bez zkusenosti', 'prvni trenink', 'zvladne', 'vykonnost', 'urovne', 'pokrocily'],
     answer: [
-      'Rozhodně! Tréninky jsou od úplných začátků — učíme základy pádů a koordinace a postupně přidáváme vault, dive roll nebo salto. 🤸',
+      'Rozhodně! Tréninky jsou od úplných začátků — učíme základy pádů a koordinace a postupně přidáváme vault, dive roll nebo salto.',
       'Žádné předchozí zkušenosti nejsou potřeba, trenéři dělí skupinu podle úrovně.',
     ],
     followUps: ['age', 'what-to-bring', 'cities'],
@@ -111,7 +111,7 @@ const KNOWLEDGE: KnowledgeEntry[] = [
     chip: 'Pro jaký věk jsou tréninky?',
     keywords: ['vek', 'roky', 'let', 'stary', 'stara', 'vekovy', 'maly', 'mala', 'od kolika', 'do kolika'],
     answer: [
-      'Kroužky jsou pro děti 6–16 let. 🎂',
+      'Kroužky jsou pro děti 6–16 let.',
       'Pro starší máme open jamy a workshopy s youtuberem — mrkni na stránku Workshopy s youtuberem.',
     ],
     links: [{ href: '/workshopy', label: 'Workshopy s youtuberem' }],
@@ -122,7 +122,7 @@ const KNOWLEDGE: KnowledgeEntry[] = [
     chip: 'Co s sebou na trénink?',
     keywords: ['s sebou', 'vybaveni', 'obleceni', 'boty', 'co potrebuje', 'co vzit', 'priprava na trenink'],
     answer: [
-      'Stačí pohodlné sportovní oblečení, pevné boty se světlou podrážkou (do tělocvičny) a pití. 👟',
+      'Stačí pohodlné sportovní oblečení, pevné boty se světlou podrážkou (do tělocvičny) a pití.',
       'Žádné speciální vybavení není potřeba — žíněnky a překážky máme my.',
     ],
     followUps: ['beginner', 'cities'],
@@ -132,7 +132,7 @@ const KNOWLEDGE: KnowledgeEntry[] = [
     chip: 'Kde trénujete?',
     keywords: ['mesta', 'mesto', 'kde trenujete', 'lokalita', 'lokality', 'vyskov', 'prostejov', 'blansko', 'brandys', 'jesenik', 'veliny', 'telocvicna', 'kdy je trenink', 'rozvrh', 'den a cas'],
     answer: [
-      'Trénujeme ve Vyškově, Prostějově, Blansku, Brandýse, Jeseníku a Velinách. 📍',
+      'Trénujeme ve Vyškově, Prostějově, Blansku, Brandýse, Jeseníku a Velinách.',
       'Konkrétní tělocvičny, dny a časy najdeš u každého kroužku na stránce Kroužky.',
     ],
     links: [{ href: '/krouzky', label: 'Kroužky podle měst' }],
@@ -143,7 +143,7 @@ const KNOWLEDGE: KnowledgeEntry[] = [
     chip: 'Jak fungují tábory?',
     keywords: ['tabor', 'tabory', 'primestsky', 'turnus', 'prazdniny', 'leto', 'letni'],
     answer: [
-      'Příměstské tábory jedou o prázdninách v turnusech — celodenní program plný parkouru, her a výletů. ☀️',
+      'Příměstské tábory jedou o prázdninách v turnusech — celodenní program plný parkouru, her a výletů.',
       'Turnus vybereš a zaplatíš v aplikaci, tam pak nahraješ i potřebné dokumenty (posudek, bezinfekčnost).',
     ],
     links: [
@@ -157,7 +157,7 @@ const KNOWLEDGE: KnowledgeEntry[] = [
     chip: 'Co jsou workshopy s youtuberem?',
     keywords: ['workshop', 'workshopy', 'youtuber', 'jednorazova akce', 'open jam', 'jam'],
     answer: [
-      'Workshopy s youtuberem jsou jednorázové akce — intenzivní trénink s profíky, často na speciální téma (fliky, vaulty, freerun). 🎟️',
+      'Workshopy s youtuberem jsou jednorázové akce — intenzivní trénink s profíky, často na speciální téma (fliky, vaulty, freerun).',
       'Vstupenku koupíš v aplikaci a dorazíš s QR ticketem. Hodí se i pro starší než 16 let.',
     ],
     links: [{ href: '/workshopy', label: 'Aktuální workshopy s youtuberem' }],
@@ -168,7 +168,7 @@ const KNOWLEDGE: KnowledgeEntry[] = [
     chip: 'Kde stáhnu aplikaci?',
     keywords: ['stahnout', 'aplikace', 'appka', 'app store', 'google play', 'android', 'iphone', 'ios', 'telefon', 'web verze'],
     answer: [
-      'Aplikace Team VYS je na App Store i Google Play — a funguje i rovnou v prohlížeči, bez instalace. 📱',
+      'Aplikace Team VYS je na App Store i Google Play — a funguje i rovnou v prohlížeči, bez instalace.',
     ],
     links: [
       { href: '/aplikace', label: 'Vše o aplikaci' },
@@ -181,7 +181,7 @@ const KNOWLEDGE: KnowledgeEntry[] = [
     chip: 'Nemůžu se přihlásit',
     keywords: ['prihlasit', 'prihlaseni', 'heslo', 'zapomenute', 'zapomnel', 'zapomnela', 'nefunguje ucet', 'reset hesla', 'email nefunguje'],
     answer: [
-      'Zapomenuté heslo vyřešíš přímo na přihlašovací obrazovce aplikace — klepni na „Zapomenuté heslo" a přijde ti e-mail s obnovou. 🔑',
+      'Zapomenuté heslo vyřešíš přímo na přihlašovací obrazovce aplikace — klepni na „Zapomenuté heslo" a přijde ti e-mail s obnovou.',
       'Když se zasekneš, napiš nám na info@teamvys.cz nebo zavolej 734 167 417 a vyřešíme to spolu.',
     ],
     links: [{ href: APP_URL, label: 'Otevřít aplikaci', external: true }],
@@ -192,7 +192,7 @@ const KNOWLEDGE: KnowledgeEntry[] = [
     chip: 'Dostanu potvrzení o platbě?',
     keywords: ['potvrzeni', 'faktura', 'doklad', 'uctenka', 'prispevek pojistovna', 'pojistovna', 'zamestnavatel'],
     answer: [
-      'Ano — po zaplacení najdeš doklad v aplikaci u dané platby. 🧾',
+      'Ano — po zaplacení najdeš doklad v aplikaci u dané platby.',
       'Potřebuješ-li potvrzení pro pojišťovnu nebo zaměstnavatele, napiš nám na info@teamvys.cz a připravíme ho.',
     ],
     followUps: ['buy-pass', 'contact'],
@@ -202,7 +202,7 @@ const KNOWLEDGE: KnowledgeEntry[] = [
     chip: 'Je parkour bezpečný?',
     keywords: ['bezpecny', 'bezpecnost', 'zraneni', 'uraz', 'pojisteni', 'boji se', 'strach', 'nebezpecne'],
     answer: [
-      'Bezpečnost je u nás na prvním místě. Učíme nejdřív správně padat, trénujeme na žíněnkách a vše jde krok za krokem podle úrovně dítěte. 🛡️',
+      'Bezpečnost je u nás na prvním místě. Učíme nejdřív správně padat, trénujeme na žíněnkách a vše jde krok za krokem podle úrovně dítěte.',
       'Trenéři jsou proškolení a skupiny vedeme tak, aby měl každý prostor i dohled.',
     ],
     followUps: ['beginner', 'coaches'],
@@ -212,7 +212,7 @@ const KNOWLEDGE: KnowledgeEntry[] = [
     chip: 'Kdo trénuje?',
     keywords: ['trener', 'treneri', 'kdo uci', 'kdo vede', 'lektori'],
     answer: [
-      'Tréninky vedou zkušení trenéři Team VYS — aktivní parkouristé, kteří s dětmi trénují roky a pravidelně se vzdělávají. 🧑‍🏫',
+      'Tréninky vedou zkušení trenéři Team VYS — aktivní parkouristé, kteří s dětmi trénují roky a pravidelně se vzdělávají.',
       'Více o nás najdeš na stránce O nás.',
     ],
     links: [{ href: '/o-nas', label: 'O nás' }],
@@ -223,7 +223,7 @@ const KNOWLEDGE: KnowledgeEntry[] = [
     chip: 'Kontakt na vás',
     keywords: ['kontakt', 'telefon', 'email', 'e-mail', 'zavolat', 'napsat', 'cislo', 'spojit'],
     answer: [
-      'Rádi pomůžeme osobně! 📞 Telefon: 734 167 417 · E-mail: info@teamvys.cz',
+      'Rádi pomůžeme osobně! Telefon: 734 167 417 · E-mail: info@teamvys.cz',
       'Nebo mrkni na stránku Kontakty — je tam i rychlý rozcestník.',
     ],
     links: [{ href: '/kontakty', label: 'Kontakty' }],
@@ -232,7 +232,7 @@ const KNOWLEDGE: KnowledgeEntry[] = [
 
 const FALLBACK: Pick<KnowledgeEntry, 'answer' | 'links' | 'followUps'> = {
   answer: [
-    'Hmm, na tohle zatím nemám připravenou odpověď. 🐱 Zkus to napsat jinak, nebo vyber jednu z otázek níže.',
+    'Hmm, na tohle zatím nemám připravenou odpověď. Zkus to napsat jinak, nebo vyber jednu z otázek níže.',
     'A kdyby nic — napiš nám na info@teamvys.cz nebo zavolej 734 167 417, odpovídáme rychle.',
   ],
   links: [{ href: '/kontakty', label: 'Kontakty' }],
@@ -277,7 +277,7 @@ type ChatMessage = {
 };
 
 const GREETING: string[] = [
-  'Ahoj! Jsem VYS kočka — pomocník pro rodiče. 🐱',
+  'Ahoj! Jsem VYS kočka — pomocník pro rodiče.',
   'Zeptej se mě na cokoliv kolem kroužků, aplikace, plateb nebo táborů. Nebo vyber otázku níže.',
 ];
 

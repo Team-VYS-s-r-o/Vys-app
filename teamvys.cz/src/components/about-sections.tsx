@@ -102,14 +102,21 @@ export function AboutManifesto({ text }: { text: string }) {
 
 /* ---------- pilíře se scénou ---------- */
 
-/** Maskot skáče po schodech od pádů k saltům; na každém schodu, kam dopadne, se rozsvítí. Poslední skok je salto. */
+/**
+ * Maskot (růžová kočka) skáče po schodech od pádů k saltům; na každém schodu, kam dopadne, se rozsvítí.
+ * Před odrazem se přikrčí, při dopadu se pruží, poslední skok je salto. (David 13. 12. 2026: kočka, ne logo.)
+ */
 function SceneSteps() {
   const steps = ['Pády', 'Koordinace', 'Přeskoky', 'Salta'];
   const loop = { duration: 6.5, repeat: Infinity };
   const times = [0, 0.1, 0.19, 0.28, 0.38, 0.47, 0.56, 0.66, 0.75, 0.84, 0.94, 1];
   const land = [0.02, 0.28, 0.56, 0.84];
+  // přikrčení před odrazem (0,1 / 0,38 / 0,66) a pružení při dopadu (0,28 / 0,56); u nohou, ne uprostřed
+  const squashTimes = [0, 0.06, 0.09, 0.12, 0.16, 0.275, 0.295, 0.32, 0.34, 0.37, 0.4, 0.44, 0.555, 0.575, 0.6, 0.62, 0.65, 0.68, 0.72, 1];
+  const squashY = [1, 1, 0.86, 1.08, 1, 1, 0.88, 1, 1, 0.86, 1.08, 1, 1, 0.88, 1, 1, 0.86, 1.08, 1, 1];
+  const squashX = [1, 1, 1.1, 0.94, 1, 1, 1.08, 1, 1, 1.1, 0.94, 1, 1, 1.08, 1, 1, 1.1, 0.94, 1, 1];
   return (
-    <div className="relative h-[240px] w-full max-w-[380px]">
+    <div className="relative h-[264px] w-full max-w-[380px]">
       <div className="absolute inset-x-0 bottom-0 flex h-[180px] items-end gap-2">
         {steps.map((step, i) => (
           <div key={step} className="relative flex-1" style={{ height: `${40 + i * 20}%` }}>
@@ -124,7 +131,7 @@ function SceneSteps() {
         ))}
       </div>
       <motion.div
-        className="absolute h-11 w-11"
+        className="absolute"
         animate={{
           left: ['12.5%', '12.5%', '25%', '37.5%', '37.5%', '50%', '62.5%', '62.5%', '75%', '87.5%', '87.5%', '87.5%'],
           bottom: [72, 72, 128, 108, 108, 164, 144, 144, 200, 180, 180, 180],
@@ -137,15 +144,23 @@ function SceneSteps() {
           bottom: { ...loop, times, ease: ['linear', 'easeOut', 'easeIn', 'linear', 'easeOut', 'easeIn', 'linear', 'easeOut', 'easeIn', 'linear', 'linear'] },
         }}
       >
-        {/* eslint-disable-next-line @next/next/no-img-element */}
-        <motion.img
-          src="/vys-logo-mark.png"
-          alt=""
-          className="h-11 w-11 select-none drop-shadow-[0_8px_14px_rgba(0,0,0,0.5)]"
-          style={{ x: '-50%' }}
-          animate={{ rotate: [0, 0, -360, -360], scale: [1, 1, 1, 1.18, 1] }}
-          transition={{ rotate: { ...loop, times: [0, 0.66, 0.84, 1], ease: 'easeInOut' }, scale: { ...loop, times: [0, 0.84, 0.86, 0.9, 1] } }}
-        />
+        <motion.div
+          style={{ x: '-50%', originY: 1 }}
+          animate={{ scaleY: squashY, scaleX: squashX }}
+          transition={{ ...loop, times: squashTimes, ease: 'easeInOut' }}
+        >
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <motion.img
+            src="/maskot-skok.webp"
+            alt=""
+            width={127}
+            height={216}
+            className="block h-16 w-auto select-none drop-shadow-[0_8px_14px_rgba(0,0,0,0.5)]"
+            draggable={false}
+            animate={{ rotate: [0, 0, -360, -360], scale: [1, 1, 1, 1.18, 1] }}
+            transition={{ rotate: { ...loop, times: [0, 0.66, 0.84, 1], ease: 'easeInOut' }, scale: { ...loop, times: [0, 0.84, 0.86, 0.9, 1] } }}
+          />
+        </motion.div>
       </motion.div>
     </div>
   );
