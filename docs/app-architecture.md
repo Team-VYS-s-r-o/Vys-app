@@ -629,3 +629,31 @@ Pravidelné platby organizace (nástroje, telefon, domény, pojištění) se zap
   Odhad za ten měsíc se vynechá, pokud faktury dají aspoň polovinu ceny předplatného (drobný doplatek, třeba dokoupený kredit,
   odhad nenahradí).
 - Změna částky platí zpětně pro měsíce bez faktury → při zdražení ukončit a založit znovu s novou cenou.
+- **Návrhy z faktur** (`suggestSubscriptions`): faktura, která k žádnému předplatnému nepatří a vypadá jako pravidelná
+  platba (v popisu období, „předplatné / tarif / vyúčtování / na 1 rok", nebo stejný dodavatel s podobnou částkou dva měsíce
+  po sobě), se v okně nabídne na jedno kliknutí. Reklama, hodiny práce, poplatky a jednorázové nákupy se nenabízejí.
+  Odmítnuté návrhy si pamatuje prohlížeč (`localStorage`).
+
+## SMS kredit klubů (od 13. 12. 2026)
+
+SMS cizích organizací odcházejí přes naši bránu (jeden účet BulkGate, env `SMS_BULKGATE_*`) a klub je platí
+předplaceným kreditem. **Team VYS kredit nemá** — bránu platí přímo a v knize se neobjevuje.
+
+- **1 kredit = 1 SMS do 160 znaků bez diakritiky; delší (nejvýš 306 znaků) = 2 kredity.** SMS cizího klubu začíná jeho názvem
+  (`smsTitleForOrg`), odesílatel je obecné číslo brány.
+- **Kniha `org_sms_ledger`** (`delta`, `kind` purchase / grant / send / refund). Zůstatek = součet, čte se přes RPC
+  `teamvys_sms_balance`; odečtení dělá RPC `teamvys_sms_spend` se zámkem na organizaci (vrací −1, když kredit nestačí).
+  Zapisuje jen server (service role), admin klubu knihu jen čte.
+- **Odeslání** (`sendSmsToParents(ids, title, body, { orgId, sentBy, label })`): kredit se ověří PŘED odesláním čehokoli
+  (`smsQuote` + `assertSmsCredit` → 402), pak se strhne a co brána nepřijme, vrátí se řádkem `refund`. Platí pro hromadné
+  zprávy admina, zprávy koordinátora i upomínky NFC kartiček.
+- **Dokoupení:** `GET /api/admin/sms/credit` (zůstatek, spotřeba, balíčky, pohyby), `POST …/checkout` (jednorázová platba na
+  platformním Stripe, metadata `sms_credit: '1'`), `POST …/confirm` (připsání po návratu). Webhook `payment_intent.succeeded`
+  má pro `sms_credit` vlastní větev ve `finalizePaymentIntent` (stejně jako NFC poplatek a poukaz). Připsání je idempotentní
+  (`stripe-<pi.id>`). Checkout záměrně nepoužívá `stripe_customer_id` klubu — faktura na zákazníka s předplatným by přes
+  `invoice.paid` přepsala konec předplatného.
+- **Ceny** jsou jen v `SMS_CREDIT_PACKS` v `server.js` (100 / 300 / 1000 SMS za 190 / 490 / 1 490 Kč), admin si je načítá.
+  `SMS_PLAN_CREDITS_PER_INVOICE` (výchozí 0) = SMS v ceně předplatného, připsané s každou zaplacenou fakturou za software.
+- **Admin:** karta „SMS kredit" ve Zprávách (`sms-credit-card.tsx`), vidí ji jen cizí klub. Návrat z platby
+  (`/admin?sms_session=…`) otevře rovnou Zprávy.
+- Ruční připsání kreditu klubu (dar, reklamace): `insert into org_sms_ledger (id, org_id, delta, kind, note) values ('grant-…', '<org>', 50, 'grant', 'Dárek na zkoušku')`.
