@@ -8,7 +8,7 @@ import { useEffect, useRef, useState } from 'react';
  * funguje i u workshopu založeného v adminu.
  *
  * Průhlednost se skládá až v prohlížeči: `public/workshopy/program/<klip>.mp4` je
- * obyčejné H.264 video 560×1120 — nahoře barva (předmnožená alfou), dole maska —
+ * obyčejné H.264 video 840×1680 — nahoře barva (předmnožená alfou), dole maska —
  * a WebGL z něj kreslí průhledný obraz na plátno. Videa s vlastní průhledností
  * (HEVC s alfou pro Safari, VP9 s alfou pro ostatní) se na iPhonu nepřehrála a pak
  * nebylo vidět nic; H.264 přehraje každý prohlížeč.
@@ -39,7 +39,8 @@ const base = (clip: MascotClip) => `/workshopy/program/${clip}`;
 const DWELL_S: Record<MascotClip, number> = { hello: 4.5, warm: 4.3, show: 4.7, workshop: 4.3, challenge: 5, stretch: 5, merch: 4.9 };
 export const mascotDwellSeconds = (clip: MascotClip) => DWELL_S[clip];
 
-const SIZE = 560;
+// Plátno má rozlišení klipů (840 px): kočka se na telefonu kreslí až ~800 px vysoko, 560 bylo rozmazané.
+const SIZE = 840;
 
 const VERTEX = `
 attribute vec2 p;
