@@ -216,6 +216,13 @@ a právní: `/obchodni-podminky`, `/ochrana-osobnich-udaju`, `/zpracovatelska-sm
   koordinátora fotí `site-app-shots.mjs` z dev náhledu appky (390×797, stavový řádek dokresluje `PhoneScreen`), videa
   návodu natáčí `guide-videos.mjs`. Zařízení (`MacbookFrame`, `PhoneFrame`) jsou kreslená v CSS.
 - Ceny na webu musí sedět na třech místech: `ORG_PLANS` (server), `pricing-section.tsx`, `registration-form.tsx`.
+- **Ukázkový admin `testadmin1` (od 13. 12. 2026)** pro prezentace: na `/admin/prihlaseni` stačí napsat `testadmin1`, heslo
+  se schová. Nastaví cookie `vys_admin_ukazka=1` (12 h) a `/admin` pak vykreslí `AdminDemoPage` ještě před kontrolou
+  přihlášení. Celý admin běží nad vymyšleným klubem „Sportovní klub Ukázka“ v paměti prohlížeče (`src/lib/demo/`:
+  `demo-data.ts` data, `demo-fetch.ts` podvržený Supabase REST + Express API, `demo-client.ts` přesměruje `window.fetch`
+  i `createBrowserSupabaseClient()`); skutečná DB ani API se nevolají, po obnovení stránky je vše zpět. Platby, výplaty
+  a Stripe vrací „v ukázce nejde“. Nová sekce, která volá nový endpoint → doplnit ho do `demo-fetch.ts`, jinak v ukázce
+  dostane prázdný seznam. Id v ukázce nesmí začínat `demo-` (admin je skrývá).
 
 **Vlastní API routes jsou jen 4** (`/api/admin/org-logo`, `/api/admin/coaches/approval`,
 `/api/admin/coaches/delete`, `/api/participants/link`) — zbytek jde přes `src/lib/api-client.ts`
