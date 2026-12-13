@@ -657,3 +657,30 @@ předplaceným kreditem. **Team VYS kredit nemá** — bránu platí přímo a v
 - **Admin:** karta „SMS kredit" ve Zprávách (`sms-credit-card.tsx`), vidí ji jen cizí klub. Návrat z platby
   (`/admin?sms_session=…`) otevře rovnou Zprávy.
 - Ruční připsání kreditu klubu (dar, reklamace): `insert into org_sms_ledger (id, org_id, delta, kind, note) values ('grant-…', '<org>', 50, 'grant', 'Dárek na zkoušku')`.
+
+## Příspěvky od nadací — Patron dětí (od 13. 12. 2026)
+
+Rodič, který nemá na kroužek nebo tábor, požádá v aplikaci o příspěvek nadace (zatím jen **Patron dětí = Nadace Sirius**,
+pravidla: veřejná sbírka na dítě, aspoň 1 měsíc, aspoň 1 500 Kč, peníze jdou klubu). Kód je v `server/server.js`
+v bloku „Příspěvky od nadací“, tabulka `foundation_requests` (migrace `20261213120000_foundation_requests.sql`).
+
+- **Zapnutí:** `organizations.foundation_settings` = `{ patron_deti: { enabled, email }, bank_account }`. Výchozí je vypnuto,
+  admin klubu to zapne v sekci Nadace. Bez zapnutí appka nabídku neukáže a server žádost odmítne (409).
+- **Tok:** `POST /api/parent/foundation-requests` uloží žádost se stavem `sent` a hned ji pošle e-mailem na `patron_deti.email`
+  (když chybí, jde klubu na `contact_email` s poznámkou „K přeposlání“). E-mail má v příloze PDF „Potvrzení o přihlášení
+  a ceně“ (IČO, kontakt pro platby, účet, variabilní symbol = `foundation_requests.vs`) a tlačítka Schválit / Zamítnout.
+- **Rozhodnutí nadace:** odkaz `GET /api/foundation/requests/:id/decision?t=<hmac>` jen ukáže stránku. Schválí nebo zamítne
+  se až tlačítkem (POST), takže skenery odkazů v e-mailech nic neschválí. Token = HMAC z `TICKET_LINK_SECRET`, nevyprší.
+  Rozhodnout jde jen jednou (zámek `status = 'sent'`).
+- **Po schválení** vznikne nákup `foundation-<id žádosti>` se stavem **Zaplaceno** (`price_label` „Hradí Patron dětí“)
+  a proběhne `syncPaidPurchaseSideEffects` jako po kartě: permanentka, kapacita, zápis do kroužku, řádek v `parent_payments`.
+  Do tržeb se tedy počítá od schválení. Peníze od nadace přijdou převodem později a admin je zapíše akcí `funds`
+  (stav `funded`, `funds_amount`, `funds_received_at`). Automatické párování podle VS z banky zatím není.
+- **Ochrany:** k nákupu `foundation-*` nejde vystavit potvrzení o platbě pro pojišťovnu (rodič neplatil) ani ho rodič
+  nestornuje přes Stripe (`/api/parent/purchases/:id/cancel` → 409).
+- **Endpointy:** rodič `GET /api/parent/foundation-options?productId=`, `GET|POST /api/parent/foundation-requests`,
+  `POST /api/parent/foundation-requests/:id/cancel`. Nadace `GET|POST /api/foundation/requests/:id/decision`,
+  `GET /api/foundation/requests/:id/confirmation.pdf`. Admin `GET /api/admin/foundation-requests`,
+  `POST /api/admin/foundation-requests/:id/action` (`approve | reject | funds | cancel | resend | resync`),
+  `GET|PUT /api/admin/foundation-settings`.
+- Rodič dostane zprávu do zvonečku, push i e-mail při odeslání, schválení a zamítnutí (`notifyParentAboutFoundation`).

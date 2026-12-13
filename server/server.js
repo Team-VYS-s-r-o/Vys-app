@@ -5463,6 +5463,9 @@ app.post('/api/parent/purchases/:id/cancel', asyncRoute(async (request, response
     throw httpError('Tento nákup nepatří k tvému účtu.', 403);
   }
   if (purchase.status === 'Stornováno') throw httpError('Tento nákup je už stornovaný.', 409);
+  if (isFoundationPurchaseId(purchase.id)) {
+    throw httpError('Kroužek hradí nadace (Patron dětí). Když dítě nechce dál chodit, napište nám a domluvíme to s nadací.', 409);
+  }
   if (purchase.type !== 'Kroužek') {
     throw httpError('Automatické storno je možné jen u permanentky na kroužek. U ostatních produktů nám prosím napiš.', 409);
   }
@@ -5552,6 +5555,10 @@ async function loadConfirmationPurchase(purchaseId) {
   if (error) throw error;
   if (!purchase) throw httpError('Platba nebyla nalezena.', 404);
   if (purchase.status === 'Stornováno') throw httpError('Ke stornované platbě potvrzení nevystavujeme.', 409);
+  // Kroužek zaplatila nadace, ne rodič — potvrzení pro pojišťovnu by bylo nepravdivé.
+  if (isFoundationPurchaseId(purchase.id)) {
+    throw httpError('Tenhle kroužek hradí nadace (Patron dětí), potvrzení o platbě pro pojišťovnu k němu vystavit nejde.', 409);
+  }
   return purchase;
 }
 
@@ -5731,6 +5738,901 @@ app.get('/api/parent/purchases/:id/confirmation.pdf', asyncRoute(async (request,
   response.setHeader('Content-Type', 'application/pdf');
   response.setHeader('Content-Disposition', `attachment; filename="potvrzeni-o-platbe-${safeName}.pdf"`);
   response.send(Buffer.concat(chunks));
+}));
+
+// ═══════════════════════════════════════════════════════════════════════════
+// Příspěvky od nadací — Patron dětí (Nadace Sirius). Popis: docs/app-architecture.md
+// Rodič vyplní žádost v aplikaci → server ji pošle nadaci e-mailem (PDF
+// potvrzení o přihlášení a ceně + tlačítka Schválit / Zamítnout) → po schválení
+// vznikne nákup `foundation-<id>` se stavem Zaplaceno a proběhnou stejné kroky
+// jako po platbě kartou (permanentka, kapacita, zápis do kroužku). Peníze od
+// nadace přijdou převodem později → admin je zapíše („Peníze přišly").
+// Rodičům se nabídka ukáže, až ji admin klubu zapne (organizations.foundation_settings).
+// ═══════════════════════════════════════════════════════════════════════════
+const FOUNDATIONS = Object.freeze({
+  patron_deti: Object.freeze({
+    key: 'patron_deti',
+    name: 'Patron dětí',
+    legalName: 'Nadace Sirius',
+    legalNameDative: 'Nadaci Sirius',
+    infoUrl: 'https://www.patrondeti.cz/pozadat-o-pomoc',
+    minAmount: 1500,
+  }),
+});
+const FOUNDATION_CONSENT_VERSION = '2026-12-13';
+const FOUNDATION_PURCHASE_PREFIX = 'foundation-';
+const FOUNDATION_PRODUCT_TYPES = new Set(['Kroužek', 'Tábor']);
+const FOUNDATION_OPEN_STATUSES = ['sent', 'approved'];
+const FOUNDATION_STATUS_LABELS = Object.freeze({
+  sent: 'Čeká na nadaci',
+  approved: 'Schváleno, čeká na peníze',
+  rejected: 'Zamítnuto',
+  funded: 'Peníze přišly',
+  cancelled: 'Zrušeno',
+});
+
+function isFoundationPurchaseId(id) {
+  return String(id || '').startsWith(FOUNDATION_PURCHASE_PREFIX);
+}
+
+function foundationOf(row) {
+  return FOUNDATIONS[row?.foundation] || FOUNDATIONS.patron_deti;
+}
+
+function foundationCzk(value) {
+  return `${Number(value || 0).toLocaleString('cs-CZ')} Kč`;
+}
+
+function foundationSettingsFromOrg(org) {
+  const raw = org?.foundation_settings && typeof org.foundation_settings === 'object' ? org.foundation_settings : {};
+  const patron = raw.patron_deti && typeof raw.patron_deti === 'object' ? raw.patron_deti : {};
+  return {
+    patronDeti: { enabled: patron.enabled === true, email: normalizedEmail(patron.email) },
+    bankAccount: optionalString(raw.bank_account),
+  };
+}
+
+async function loadFoundationOrg(orgId) {
+  const { data, error } = await supabase
+    .from('organizations')
+    .select('id,name,ares_name,ico,city,contact_email,foundation_settings')
+    .eq('id', orgId || VYS_ORG_ID)
+    .maybeSingle();
+  if (error) throw error;
+  if (!data) throw httpError('Organizace nebyla nalezena.', 404);
+  return { org: data, settings: foundationSettingsFromOrg(data) };
+}
+
+function foundationOrgLabel(org) {
+  return !org || String(org.id) === VYS_ORG_ID ? 'Team VYS' : (org.name || 'klub');
+}
+
+function foundationIssuerFor(org) {
+  if (!org || String(org.id) === VYS_ORG_ID) return { ...VYS_CONFIRMATION_ISSUER, paymentsContact: 'David Kropáč, jednatel' };
+  return {
+    name: org.ares_name || org.name || 'Organizace',
+    ico: optionalString(org.ico),
+    address: optionalString(org.city),
+    registry: null,
+    email: normalizedEmail(org.contact_email),
+    phone: null,
+    paymentsContact: null,
+  };
+}
+
+function foundationConsentText(foundation, org) {
+  return `Souhlasím s tím, že ${foundationOrgLabel(org)} předá údaje z této žádosti (o mně, o dítěti a o patronovi) ${foundation.legalNameDative} (projekt ${foundation.name}) kvůli vyřízení příspěvku. Potvrzuji, že údaje jsou pravdivé a patron o žádosti ví.`;
+}
+
+// Odkaz pro nadaci (rozhodnutí, PDF) — bez expirace, nadace může rozhodovat
+// i za několik týdnů. Rozhodnout jde jen jednou (zámek na status 'sent').
+function foundationToken(requestId) {
+  return crypto.createHmac('sha256', ticketLinkSecret).update(`foundation-request:${requestId}`).digest('hex').slice(0, 32);
+}
+
+function foundationTokenValid(requestId, token) {
+  const expected = Buffer.from(foundationToken(requestId));
+  const given = Buffer.from(String(token || ''));
+  return given.length === expected.length && crypto.timingSafeEqual(given, expected);
+}
+
+function foundationDecisionUrl(requestId, action) {
+  const base = `${serverPublicUrl}/api/foundation/requests/${encodeURIComponent(requestId)}/decision?t=${foundationToken(requestId)}`;
+  return action ? `${base}&action=${action}` : base;
+}
+
+function foundationConfirmationUrl(requestId) {
+  return `${serverPublicUrl}/api/foundation/requests/${encodeURIComponent(requestId)}/confirmation.pdf?t=${foundationToken(requestId)}`;
+}
+
+async function loadFoundationRequest(requestId) {
+  const id = requiredString(requestId, 'request id');
+  const { data, error } = await supabase.from('foundation_requests').select('*').eq('id', id).maybeSingle();
+  if (error) throw error;
+  if (!data) throw httpError('Žádost nebyla nalezena.', 404);
+  return data;
+}
+
+function foundationRequestForParent(row) {
+  const foundation = foundationOf(row);
+  return {
+    id: row.id,
+    status: row.status,
+    statusLabel: FOUNDATION_STATUS_LABELS[row.status] || row.status,
+    foundation: { key: foundation.key, name: foundation.name },
+    productId: row.product_id,
+    productTitle: row.product_title,
+    place: row.place,
+    participantId: row.participant_id,
+    participantName: row.participant_name,
+    amount: row.amount,
+    variableSymbol: String(row.vs),
+    createdAt: row.created_at,
+    decidedAt: row.decided_at,
+    canCancel: row.status === 'sent',
+    confirmationUrl: foundationConfirmationUrl(row.id),
+  };
+}
+
+function foundationRequestForAdmin(row) {
+  return {
+    ...foundationRequestForParent(row),
+    parentProfileId: row.parent_profile_id,
+    parentName: row.parent_name,
+    parentEmail: row.parent_email,
+    parentPhone: row.parent_phone,
+    childBirthDate: row.child_birth_date,
+    trainingDays: row.training_days || [],
+    story: row.story,
+    garantName: row.garant_name,
+    garantRole: row.garant_role,
+    garantEmail: row.garant_email,
+    garantPhone: row.garant_phone,
+    sentTo: row.sent_to,
+    sentAt: row.sent_at,
+    decidedVia: row.decided_via,
+    decisionNote: row.decision_note,
+    purchaseId: row.purchase_id,
+    fundsAmount: row.funds_amount,
+    fundsReceivedAt: row.funds_received_at,
+    decisionUrl: foundationDecisionUrl(row.id),
+  };
+}
+
+function foundationSettingsForAdmin(settings) {
+  return {
+    patronDetiEnabled: settings.patronDeti.enabled,
+    patronDetiEmail: settings.patronDeti.email,
+    bankAccount: settings.bankAccount,
+    foundation: FOUNDATIONS.patron_deti,
+  };
+}
+
+async function buildFoundationConfirmationPdf(row, org, settings) {
+  const PDFDocument = require('pdfkit');
+  const path = require('path');
+  const issuer = foundationIssuerFor(org);
+  const foundation = foundationOf(row);
+  const fontRegular = path.join(__dirname, 'assets/fonts/Inter-Regular.ttf');
+  const fontBold = path.join(__dirname, 'assets/fonts/Inter-Bold.ttf');
+  const doc = new PDFDocument({
+    size: 'A4',
+    margin: 56,
+    font: fontRegular,
+    info: { Title: 'Potvrzení o přihlášení a ceně', Author: issuer.name },
+  });
+  doc.registerFont('regular', fontRegular);
+  doc.registerFont('bold', fontBold);
+
+  const chunks = [];
+  doc.on('data', (chunk) => chunks.push(chunk));
+  const finished = new Promise((resolve, reject) => {
+    doc.on('end', resolve);
+    doc.on('error', reject);
+  });
+
+  const labelX = doc.page.margins.left;
+  const valueX = labelX + 150;
+  const contentWidth = doc.page.width - doc.page.margins.left - doc.page.margins.right;
+  const valueWidth = doc.page.width - doc.page.margins.right - valueX;
+  const line = (label, value) => {
+    if (!value) return;
+    const y = doc.y;
+    doc.font('bold').fontSize(10).fillColor('#334155').text(label, labelX, y, { width: 145 });
+    doc.font('regular').fontSize(10).fillColor('#0f172a').text(String(value), valueX, y, { width: valueWidth });
+    doc.moveDown(0.45);
+  };
+  const section = (title) => {
+    doc.moveDown(0.9);
+    doc.font('bold').fontSize(11).fillColor('#0f172a').text(title.toUpperCase(), labelX, doc.y, { characterSpacing: 0.6 });
+    doc.moveDown(0.15);
+    doc.moveTo(labelX, doc.y).lineTo(doc.page.width - doc.page.margins.right, doc.y).lineWidth(0.7).strokeColor('#cbd5e1').stroke();
+    doc.moveDown(0.5);
+  };
+
+  const issued = new Date().toLocaleDateString('cs-CZ');
+  const amountLabel = foundationCzk(row.amount);
+  const days = Array.isArray(row.training_days) && row.training_days.length > 0 ? row.training_days.join(', ') : null;
+
+  doc.font('bold').fontSize(20).fillColor('#0f172a').text('Potvrzení o přihlášení a ceně', labelX, doc.y);
+  doc.moveDown(0.2);
+  doc.font('regular').fontSize(10).fillColor('#475569').text(`Číslo žádosti: ${row.vs}`, labelX, doc.y);
+  doc.text(`Datum vystavení: ${issued}`, labelX, doc.y);
+
+  section('Poskytovatel aktivity');
+  line('Název', issuer.name);
+  line('IČO', issuer.ico);
+  line('Sídlo', issuer.address);
+  if (issuer.registry) line('Rejstřík', issuer.registry);
+  line('Kontakt pro platby', issuer.paymentsContact);
+  line('E-mail', issuer.email);
+  line('Telefon', issuer.phone);
+
+  section('Dítě');
+  line('Jméno', row.participant_name);
+  line('Datum narození', formatConfirmationDate(row.child_birth_date) || row.child_birth_date);
+
+  section('Aktivita');
+  line('Název', row.product_title);
+  line('Druh', CONFIRMATION_ACTIVITY_LABELS[row.product_type] || row.product_type);
+  line('Místo', row.place);
+  line('Tréninkové dny', days);
+  line('Cena', amountLabel);
+
+  section('Platba');
+  line('Příjemce', issuer.name);
+  line('Číslo účtu', settings.bankAccount || 'sdělíme na vyžádání');
+  line('Variabilní symbol', String(row.vs));
+  line('Částka', amountLabel);
+  line('Zpráva pro příjemce', `${row.participant_name} – ${foundation.name}`);
+
+  doc.moveDown(1);
+  doc.font('regular').fontSize(10.5).fillColor('#0f172a').text(
+    `Potvrzujeme, že dítě ${row.participant_name} je přihlášeno do aktivity „${row.product_title}“ (${row.place || 'místo podle rozvrhu'}). `
+    + `Cena činí ${amountLabel}. Rodina žádá o její úhradu z projektu ${foundation.name} (${foundation.legalName}). `
+    + 'Po schválení žádosti dítě zapíšeme a po připsání platby vystavíme potvrzení o úhradě.',
+    labelX,
+    doc.y,
+    { width: contentWidth, lineGap: 2.5 },
+  );
+
+  doc.moveDown(1.6);
+  doc.font('regular').fontSize(9).fillColor('#64748b').text(
+    `Vystaveno elektronicky systémem ${foundationOrgLabel(org)} dne ${issued}. Potvrzení je platné bez podpisu a razítka.`,
+    labelX,
+    doc.y,
+  );
+
+  doc.end();
+  await finished;
+  return Buffer.concat(chunks);
+}
+
+async function sendFoundationRequestEmail(row, org, settings, { resend = false } = {}) {
+  const foundation = foundationOf(row);
+  const brand = await emailBrandForOrg(org.id);
+  const clubEmail = normalizedEmail(org.contact_email) || (String(org.id) === VYS_ORG_ID ? VYS_EMAIL_BRAND.contactEmail : null);
+  const to = settings.patronDeti.email || clubEmail;
+  if (!to) throw httpError('Klub nemá nastavený e-mail nadace ani vlastní kontaktní e-mail.', 409);
+  const forwardNote = !settings.patronDeti.email;
+
+  const emailer = paymentEmailer();
+  if (!emailer) {
+    console.info(`Foundation request email skipped for ${row.id}: SMTP is not configured.`);
+    return { to, sent: false };
+  }
+
+  const pdf = await buildFoundationConfirmationPdf(row, org, settings);
+  const days = Array.isArray(row.training_days) && row.training_days.length > 0 ? row.training_days.join(', ') : null;
+  const birthDate = row.child_birth_date ? (formatConfirmationDate(row.child_birth_date) || row.child_birth_date) : null;
+  const clubLabel = foundationOrgLabel(org);
+  const parentContact = [row.parent_name, row.parent_email, row.parent_phone].filter(Boolean).join(', ');
+  const garantContact = [row.garant_email, row.garant_phone].filter(Boolean).join(', ');
+  const accountText = settings.bankAccount ? `na účet ${settings.bankAccount}` : 'na účet uvedený v potvrzení';
+  const button = (href, label, color) => `<a href="${href}" style="display:inline-block;margin:0 10px 10px 0;padding:13px 22px;border-radius:12px;background:${color};color:#ffffff;font-weight:800;text-decoration:none;font-size:15px">${label}</a>`;
+  const extraHtml = `
+    ${forwardNote ? `<p style="margin:0 0 16px;padding:12px 14px;border-radius:12px;background:#FFF4D6;color:#5C4400;font-size:14px;line-height:1.5"><b>Adresa nadace zatím není v adminu nastavená</b>, proto žádost přišla vám. Přepošlete ji ${escapeHtml(foundation.name)} (tlačítka fungují i po přeposlání), nebo adresu doplňte v adminu v sekci Nadace.</p>` : ''}
+    <p style="margin:8px 0 6px;font-size:14px;font-weight:700;color:#140E26">Proč rodina žádá</p>
+    <p style="margin:0 0 18px;font-size:14px;line-height:1.6;color:#3F3A52;background:#F6F4FB;border-radius:12px;padding:12px 14px">${escapeHtml(row.story).replace(/\n/g, '<br/>')}</p>
+    <div style="margin:18px 0 6px">${button(foundationDecisionUrl(row.id, 'approve'), 'Schválit – dítě může začít chodit', '#15803D')}${button(foundationDecisionUrl(row.id, 'reject'), 'Zamítnout', '#B91C1C')}</div>
+    <p style="margin:6px 0 0;font-size:13px;line-height:1.5;color:#6B6680">Tlačítko otevře stránku, kde volbu ještě jednou potvrdíte. Potvrzení o přihlášení a ceně je v příloze (PDF). Peníze prosím pošlete ${escapeHtml(accountText)} s variabilním symbolem ${escapeHtml(String(row.vs))}.</p>`;
+
+  const subject = `${forwardNote ? '[K přeposlání] ' : ''}${resend ? '[Znovu] ' : ''}Žádost o příspěvek ${foundation.name}: ${row.participant_name}, ${row.product_title}`;
+  const text = [
+    'Dobrý den,',
+    '',
+    `rodina žádá o příspěvek z projektu ${foundation.name} na aktivitu u ${clubLabel}.`,
+    forwardNote ? `(Adresa nadace zatím není v adminu nastavená — přepošlete prosím tento e-mail ${foundation.name}.)` : null,
+    '',
+    `Dítě: ${row.participant_name}`,
+    birthDate ? `Datum narození: ${birthDate}` : null,
+    `Aktivita: ${row.product_title}`,
+    row.place ? `Místo: ${row.place}` : null,
+    days ? `Tréninkové dny: ${days}` : null,
+    `Cena: ${foundationCzk(row.amount)}`,
+    `Variabilní symbol: ${row.vs}`,
+    parentContact ? `Rodič: ${parentContact}` : null,
+    `Patron (garant): ${[row.garant_name, row.garant_role].filter(Boolean).join(' – ')}${garantContact ? `, ${garantContact}` : ''}`,
+    '',
+    'Proč rodina žádá:',
+    row.story,
+    '',
+    `Schválit: ${foundationDecisionUrl(row.id, 'approve')}`,
+    `Zamítnout: ${foundationDecisionUrl(row.id, 'reject')}`,
+    '',
+    `Peníze prosím pošlete ${accountText} s variabilním symbolem ${row.vs}. Potvrzení o přihlášení a ceně je v příloze.`,
+    '',
+    `Děkujeme, ${brand.name}`,
+  ].filter((item) => item !== null).join('\n');
+
+  await emailer.sendMail({
+    ...emailSenderFor(brand),
+    to,
+    subject,
+    text,
+    attachments: [{ filename: `potvrzeni-prihlaseni-${row.vs}.pdf`, content: pdf, contentType: 'application/pdf' }],
+    html: brandEmailHtml({
+      heading: 'Žádost o příspěvek na kroužek',
+      intro: `Rodina žádá o příspěvek z projektu ${escapeHtml(foundation.name)} na aktivitu u ${escapeHtml(clubLabel)}. Žádost vyplnil rodič v aplikaci klubu a souhlasil s předáním údajů ${escapeHtml(foundation.legalNameDative)}.`,
+      rows: [
+        ['Dítě', row.participant_name],
+        birthDate ? ['Datum narození', birthDate] : null,
+        ['Aktivita', row.product_title],
+        row.place ? ['Místo', row.place] : null,
+        days ? ['Tréninkové dny', days] : null,
+        ['Cena', foundationCzk(row.amount)],
+        ['Variabilní symbol', String(row.vs)],
+        parentContact ? ['Rodič', parentContact] : null,
+        ['Patron (garant)', [row.garant_name, row.garant_role].filter(Boolean).join(' – ')],
+        garantContact ? ['Kontakt na patrona', garantContact] : null,
+      ],
+      extraHtml,
+      outro: 'Děkujeme, že pomáháte dětem sportovat.',
+      brand,
+    }),
+  });
+  return { to, sent: true };
+}
+
+async function notifyParentAboutFoundation(row, kind) {
+  if (!row?.parent_profile_id) return;
+  const foundation = foundationOf(row);
+  const texts = {
+    submitted: {
+      title: 'Žádost o příspěvek je odeslaná',
+      body: `Žádost pro ${row.participant_name} na ${row.product_title} jsme poslali ${foundation.name}. Až ji schválí, dítě se do kroužku zapíše samo a dáme vám vědět.`,
+    },
+    approved: {
+      title: `${foundation.name} příspěvek schválil`,
+      body: `Dítě ${row.participant_name} je zapsané na ${row.product_title} a může začít chodit. Platbu za kroužek pošle ${foundation.name} přímo nám.`,
+    },
+    rejected: {
+      title: `${foundation.name} žádost nepodpořil`,
+      body: `Kroužek ${row.product_title} pro ${row.participant_name} můžete zaplatit v aplikaci kartou. Když si nebudete vědět rady, napište nám.`,
+    },
+  }[kind];
+  if (!texts) return;
+  try {
+    const brand = await emailBrandForOrg(row.org_id);
+    await deliverParentInboxMessage({
+      orgId: row.org_id,
+      parentProfileId: row.parent_profile_id,
+      senderName: brand.isVys ? 'Team VYS' : brand.name,
+      title: texts.title,
+      body: texts.body,
+    });
+    await sendExpoPushToProfiles([row.parent_profile_id], texts.title, texts.body);
+    const emailer = paymentEmailer();
+    const to = normalizedEmail(row.parent_email) || await profileReceiptEmail(row.parent_profile_id);
+    if (emailer && to) {
+      await emailer.sendMail({
+        ...emailSenderFor(brand),
+        to,
+        subject: texts.title,
+        text: `Dobrý den,\n\n${texts.body}\n\n${brand.name}`,
+        html: brandEmailHtml({ heading: escapeHtml(texts.title), intro: escapeHtml(texts.body), brand }),
+      });
+    }
+  } catch (error) {
+    console.error(`Foundation parent notification (${kind}) failed for ${row.id}:`, error?.message || error);
+  }
+}
+
+async function approveFoundationRequest(row, { via, note = null } = {}) {
+  if (row.status !== 'sent') {
+    throw httpError(['approved', 'funded'].includes(row.status) ? 'Žádost už je schválená.' : 'Žádost už je uzavřená.', 409);
+  }
+  const product = await getProduct(row.product_id);
+  const foundation = foundationOf(row);
+  const purchaseId = `${FOUNDATION_PURCHASE_PREFIX}${row.id}`;
+  const decidedAt = new Date().toISOString();
+
+  // Zámek: vyhraje jen jedno schválení (dvojklik, odkaz z e-mailu i admin naráz).
+  const { data: locked, error: lockError } = await supabase
+    .from('foundation_requests')
+    .update({ status: 'approved', decided_at: decidedAt, decided_via: via, decision_note: note, purchase_id: purchaseId, updated_at: decidedAt })
+    .eq('id', row.id)
+    .eq('status', 'sent')
+    .select('*')
+    .maybeSingle();
+  if (lockError) throw lockError;
+  if (!locked) throw httpError('Žádost mezitím už někdo vyřídil.', 409);
+
+  const purchaseRow = {
+    id: purchaseId,
+    org_id: row.org_id,
+    parent_profile_id: row.parent_profile_id,
+    product_id: row.product_id,
+    participant_id: row.participant_id,
+    participant_name: row.participant_name,
+    type: product.type,
+    title: product.title,
+    amount: row.amount,
+    original_amount: row.amount,
+    discount_amount: 0,
+    price_label: `Hradí ${foundation.name}`,
+    place: product.place,
+    status: 'Zaplaceno',
+    paid_at: new Date().toLocaleDateString('cs-CZ'),
+    event_date: product.event_date || null,
+    expires_at: product.expires_at || null,
+    training_days: Array.isArray(row.training_days) && row.training_days.length > 0 ? row.training_days : null,
+  };
+
+  let purchase;
+  try {
+    const { data, error } = await supabase.from('parent_purchases').upsert(purchaseRow, { onConflict: 'id' }).select().single();
+    if (error) throw error;
+    purchase = data;
+  } catch (purchaseError) {
+    // Nákup se nezapsal → žádost vrátíme do stavu „čeká“, ať jde schválit znovu.
+    await supabase
+      .from('foundation_requests')
+      .update({ status: 'sent', decided_at: null, decided_via: null, decision_note: null, purchase_id: null, updated_at: new Date().toISOString() })
+      .eq('id', row.id);
+    throw purchaseError;
+  }
+
+  try {
+    await syncPaidPurchaseSideEffects(purchase);
+  } catch (syncError) {
+    // Nákup existuje; zápis do kroužku jde zopakovat z adminu (akce resync).
+    console.error(`Foundation purchase side effects failed for ${purchase.id}:`, syncError?.message || syncError);
+  }
+  await notifyParentAboutFoundation(locked, 'approved');
+  return locked;
+}
+
+async function rejectFoundationRequest(row, { via, note = null } = {}) {
+  if (row.status !== 'sent') throw httpError('Žádost už je vyřízená.', 409);
+  const now = new Date().toISOString();
+  const { data: locked, error } = await supabase
+    .from('foundation_requests')
+    .update({ status: 'rejected', decided_at: now, decided_via: via, decision_note: note, updated_at: now })
+    .eq('id', row.id)
+    .eq('status', 'sent')
+    .select('*')
+    .maybeSingle();
+  if (error) throw error;
+  if (!locked) throw httpError('Žádost mezitím už někdo vyřídil.', 409);
+  await notifyParentAboutFoundation(locked, 'rejected');
+  return locked;
+}
+
+async function cancelFoundationRequest(row) {
+  if (row.status !== 'sent') throw httpError('Zrušit jde jen žádost, kterou nadace ještě nevyřídila.', 409);
+  const now = new Date().toISOString();
+  const { data, error } = await supabase
+    .from('foundation_requests')
+    .update({ status: 'cancelled', decided_at: now, updated_at: now })
+    .eq('id', row.id)
+    .eq('status', 'sent')
+    .select('*')
+    .maybeSingle();
+  if (error) throw error;
+  if (!data) throw httpError('Žádost mezitím už někdo vyřídil.', 409);
+  return data;
+}
+
+async function recordFoundationFunds(row, amountRaw) {
+  let current = row;
+  if (current.status === 'sent') current = await approveFoundationRequest(current, { via: 'admin', note: 'Schváleno při zápisu peněz' });
+  if (current.status !== 'approved' && current.status !== 'funded') {
+    throw httpError('U zamítnuté nebo zrušené žádosti peníze zapsat nejde.', 409);
+  }
+  const amount = amountRaw === undefined || amountRaw === null || amountRaw === ''
+    ? Number(current.amount)
+    : Math.round(Number(amountRaw));
+  if (!Number.isFinite(amount) || amount <= 0 || amount > 1000000) throw httpError('Zadej částku, která přišla.', 400);
+  const now = new Date().toISOString();
+  const { data, error } = await supabase
+    .from('foundation_requests')
+    .update({ status: 'funded', funds_amount: amount, funds_received_at: now, updated_at: now })
+    .eq('id', current.id)
+    .select('*')
+    .single();
+  if (error) throw error;
+  return data;
+}
+
+async function resendFoundationRequest(row) {
+  if (row.status !== 'sent') throw httpError('Znovu poslat jde jen žádost, která čeká na nadaci.', 409);
+  const { org, settings } = await loadFoundationOrg(row.org_id);
+  const delivery = await sendFoundationRequestEmail(row, org, settings, { resend: true });
+  const now = new Date().toISOString();
+  const { data, error } = await supabase
+    .from('foundation_requests')
+    .update({ sent_to: delivery.to, sent_at: delivery.sent ? now : row.sent_at, updated_at: now })
+    .eq('id', row.id)
+    .select('*')
+    .single();
+  if (error) throw error;
+  return data;
+}
+
+async function resyncFoundationPurchase(row) {
+  if (!['approved', 'funded'].includes(row.status) || !row.purchase_id) throw httpError('Žádost zatím není schválená.', 409);
+  const { data: purchase, error } = await supabase.from('parent_purchases').select('*').eq('id', row.purchase_id).maybeSingle();
+  if (error) throw error;
+  if (!purchase) throw httpError('Nákup ke schválené žádosti chybí.', 404);
+  await syncPaidPurchaseSideEffects(purchase);
+  return row;
+}
+
+function sendFoundationPage(response, statusCode, title, bodyHtml, brandName = 'Team VYS') {
+  response.status(statusCode);
+  response.setHeader('Content-Type', 'text/html; charset=utf-8');
+  response.setHeader('Cache-Control', 'no-store');
+  response.setHeader('X-Robots-Tag', 'noindex');
+  response.setHeader('Referrer-Policy', 'no-referrer');
+  response.send(`<!doctype html><html lang="cs"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>${escapeHtml(title)}</title></head>
+<body style="margin:0;background:#F6F4FB;font-family:-apple-system,'Segoe UI',Roboto,Arial,sans-serif;color:#140E26">
+  <div style="max-width:560px;margin:0 auto;padding:32px 16px">
+    <div style="background:#140E26;border-radius:18px 18px 0 0;padding:20px 26px"><span style="color:#ffffff;font-size:18px;font-weight:800">${escapeHtml(brandName)}</span><span style="color:#F12BB3;font-size:18px;font-weight:800"> ·</span></div>
+    <div style="background:#ffffff;border-radius:0 0 18px 18px;padding:26px;border:1px solid rgba(20,14,38,0.08);border-top:none">
+      <h1 style="margin:0 0 14px;font-size:21px;line-height:1.3">${escapeHtml(title)}</h1>
+      ${bodyHtml}
+    </div>
+  </div>
+</body></html>`);
+}
+
+function foundationSummaryHtml(row) {
+  const days = Array.isArray(row.training_days) && row.training_days.length > 0 ? row.training_days.join(', ') : null;
+  const rows = [
+    ['Dítě', row.participant_name],
+    ['Aktivita', row.product_title],
+    ['Místo', row.place],
+    ['Tréninkové dny', days],
+    ['Cena', foundationCzk(row.amount)],
+    ['Variabilní symbol', String(row.vs)],
+    ['Patron (garant)', [row.garant_name, row.garant_role].filter(Boolean).join(' – ')],
+  ].filter(([, value]) => value);
+  return `<table style="border-collapse:collapse;font-size:14px;margin:0 0 16px;width:100%">${rows.map(([label, value]) => `<tr><td style="padding:6px 14px 6px 0;font-weight:700;white-space:nowrap;vertical-align:top">${escapeHtml(label)}</td><td style="padding:6px 0;color:#3F3A52">${escapeHtml(String(value))}</td></tr>`).join('')}</table>
+  <p style="margin:0 0 6px;font-size:14px;font-weight:700">Proč rodina žádá</p>
+  <p style="margin:0 0 18px;font-size:14px;line-height:1.6;color:#3F3A52;background:#F6F4FB;border-radius:12px;padding:12px 14px">${escapeHtml(row.story).replace(/\n/g, '<br/>')}</p>`;
+}
+
+const FOUNDATION_DECIDED_TEXT = {
+  approved: 'Žádost je schválená. Dítě je zapsané do kroužku.',
+  funded: 'Žádost je schválená a peníze už dorazily. Děkujeme.',
+  rejected: 'Žádost je zamítnutá.',
+  cancelled: 'Rodina žádost zrušila.',
+};
+
+// Stránka pro nadaci: GET jen ukazuje (skenery odkazů v e-mailech nic neschválí),
+// rozhodnutí se odešle až tlačítkem (POST).
+app.get('/api/foundation/requests/:id/decision', asyncRoute(async (request, response) => {
+  requireServices();
+  const id = String(request.params.id || '');
+  if (!foundationTokenValid(id, request.query.t)) {
+    sendFoundationPage(response, 403, 'Odkaz není platný', '<p style="font-size:15px;line-height:1.6">Odkaz je neúplný nebo neplatný. Otevřete ho prosím znovu z e-mailu.</p>');
+    return;
+  }
+  const { data: row, error } = await supabase.from('foundation_requests').select('*').eq('id', id).maybeSingle();
+  if (error) throw error;
+  if (!row) {
+    sendFoundationPage(response, 404, 'Žádost nebyla nalezena', '<p style="font-size:15px;line-height:1.6">Žádost už v systému není.</p>');
+    return;
+  }
+  const { org } = await loadFoundationOrg(row.org_id);
+  const brandName = foundationOrgLabel(org);
+  const foundation = foundationOf(row);
+  if (row.status !== 'sent') {
+    sendFoundationPage(response, 200, `Žádost: ${row.participant_name}`, `${foundationSummaryHtml(row)}<p style="font-size:15px;line-height:1.6;font-weight:700">${escapeHtml(FOUNDATION_DECIDED_TEXT[row.status] || 'Žádost je vyřízená.')}</p>`, brandName);
+    return;
+  }
+  const action = request.query.action === 'approve' || request.query.action === 'reject' ? request.query.action : null;
+  const formAction = `/api/foundation/requests/${encodeURIComponent(row.id)}/decision?t=${foundationToken(row.id)}`;
+  const approveForm = `<form method="post" action="${formAction}" style="margin:0 0 14px">
+      <input type="hidden" name="action" value="approve"/>
+      <button type="submit" style="width:100%;padding:15px 18px;border:0;border-radius:12px;background:#15803D;color:#ffffff;font-size:16px;font-weight:800;cursor:pointer">Potvrdit schválení – dítě může začít chodit</button>
+    </form>`;
+  const rejectForm = `<form method="post" action="${formAction}" style="margin:0">
+      <input type="hidden" name="action" value="reject"/>
+      <label style="display:block;font-size:13px;font-weight:700;margin:0 0 6px">Důvod zamítnutí (nepovinné, uvidí ho klub)</label>
+      <textarea name="note" rows="3" maxlength="1000" style="width:100%;box-sizing:border-box;border:1px solid #D9D5E5;border-radius:10px;padding:10px;font:inherit;font-size:14px;margin:0 0 10px"></textarea>
+      <button type="submit" style="width:100%;padding:13px 18px;border:1px solid #B91C1C;border-radius:12px;background:#ffffff;color:#B91C1C;font-size:15px;font-weight:800;cursor:pointer">Potvrdit zamítnutí</button>
+    </form>`;
+  const intro = `<p style="margin:0 0 16px;font-size:15px;line-height:1.6;color:#3F3A52">Žádost o příspěvek z projektu ${escapeHtml(foundation.name)} na aktivitu u ${escapeHtml(brandName)}.</p>`;
+  const forms = action === 'approve' ? approveForm : action === 'reject' ? rejectForm : `${approveForm}${rejectForm}`;
+  sendFoundationPage(response, 200, `Žádost: ${row.participant_name}`, `${intro}${foundationSummaryHtml(row)}${forms}`, brandName);
+}));
+
+app.post('/api/foundation/requests/:id/decision', express.urlencoded({ extended: false, limit: '20kb' }), asyncRoute(async (request, response) => {
+  requireServices();
+  const id = String(request.params.id || '');
+  if (!foundationTokenValid(id, request.query.t)) {
+    sendFoundationPage(response, 403, 'Odkaz není platný', '<p style="font-size:15px;line-height:1.6">Odkaz je neúplný nebo neplatný. Otevřete ho prosím znovu z e-mailu.</p>');
+    return;
+  }
+  const { data: row, error } = await supabase.from('foundation_requests').select('*').eq('id', id).maybeSingle();
+  if (error) throw error;
+  if (!row) {
+    sendFoundationPage(response, 404, 'Žádost nebyla nalezena', '<p style="font-size:15px;line-height:1.6">Žádost už v systému není.</p>');
+    return;
+  }
+  const { org } = await loadFoundationOrg(row.org_id);
+  const brandName = foundationOrgLabel(org);
+  const action = String(request.body?.action || '');
+  const note = optionalString(request.body?.note)?.slice(0, 1000) || null;
+  try {
+    if (action === 'approve') {
+      await approveFoundationRequest(row, { via: 'link', note });
+      sendFoundationPage(response, 200, 'Schváleno, děkujeme', `<p style="font-size:15px;line-height:1.6">Dítě ${escapeHtml(row.participant_name)} je zapsané na ${escapeHtml(row.product_title)} a může začít chodit. Rodině jsme dali vědět.</p><p style="font-size:15px;line-height:1.6">Peníze prosím pošlete s variabilním symbolem <b>${escapeHtml(String(row.vs))}</b>. Údaje k platbě jsou v PDF v e-mailu.</p>`, brandName);
+    } else if (action === 'reject') {
+      await rejectFoundationRequest(row, { via: 'link', note });
+      sendFoundationPage(response, 200, 'Zamítnuto', '<p style="font-size:15px;line-height:1.6">Žádost je zamítnutá. Rodině jsme dali vědět, že kroužek může zaplatit jinak.</p>', brandName);
+    } else {
+      sendFoundationPage(response, 400, 'Chybí volba', '<p style="font-size:15px;line-height:1.6">Vraťte se prosím zpět a zvolte Schválit, nebo Zamítnout.</p>', brandName);
+    }
+  } catch (decisionError) {
+    const statusCode = Number(decisionError?.statusCode) || 500;
+    if (statusCode >= 500) console.error(`Foundation decision failed for ${id}:`, decisionError);
+    const message = statusCode >= 500 ? 'Něco se nepovedlo. Zkuste to prosím za chvíli znovu, nebo nám napište.' : decisionError.message;
+    sendFoundationPage(response, statusCode, 'Rozhodnutí se neuložilo', `<p style="font-size:15px;line-height:1.6">${escapeHtml(message)}</p>`, brandName);
+  }
+}));
+
+app.get('/api/foundation/requests/:id/confirmation.pdf', asyncRoute(async (request, response) => {
+  requireServices();
+  const id = String(request.params.id || '');
+  if (!foundationTokenValid(id, request.query.t)) throw httpError('Odkaz na potvrzení není platný.', 403);
+  const row = await loadFoundationRequest(id);
+  const { org, settings } = await loadFoundationOrg(row.org_id);
+  const pdf = await buildFoundationConfirmationPdf(row, org, settings);
+  response.setHeader('Content-Type', 'application/pdf');
+  response.setHeader('Content-Disposition', `inline; filename="potvrzeni-prihlaseni-${row.vs}.pdf"`);
+  response.setHeader('Cache-Control', 'no-store');
+  response.send(pdf);
+}));
+
+// Appka se ptá, jestli u produktu nabídnout „Požádat o příspěvek“.
+app.get('/api/parent/foundation-options', asyncRoute(async (request, response) => {
+  requireServices();
+  await requireParentOrAdmin(request);
+  const productId = requiredString(request.query.productId, 'productId');
+  const product = await getProduct(productId);
+  const { org, settings } = await loadFoundationOrg(product.org_id || VYS_ORG_ID);
+  const foundation = FOUNDATIONS.patron_deti;
+  const amount = Math.round(Number(product.price) || 0);
+  const available = settings.patronDeti.enabled
+    && FOUNDATION_PRODUCT_TYPES.has(String(product.type))
+    && amount >= foundation.minAmount;
+  response.json({
+    available,
+    foundations: available ? [{
+      key: foundation.key,
+      name: foundation.name,
+      legalName: foundation.legalName,
+      infoUrl: foundation.infoUrl,
+      minAmount: foundation.minAmount,
+      amount,
+      consentText: foundationConsentText(foundation, org),
+    }] : [],
+  });
+}));
+
+app.get('/api/parent/foundation-requests', asyncRoute(async (request, response) => {
+  requireServices();
+  const actor = await requireParentOrAdmin(request);
+  const parentProfileId = parentProfileIdForActor(actor, request.query.parentProfileId);
+  const { data, error } = await supabase
+    .from('foundation_requests')
+    .select('*')
+    .eq('parent_profile_id', parentProfileId)
+    .order('created_at', { ascending: false })
+    .limit(50);
+  if (error) throw error;
+  response.json({ requests: (data || []).map(foundationRequestForParent) });
+}));
+
+app.post('/api/parent/foundation-requests', asyncRoute(async (request, response) => {
+  requireServices();
+  const actor = await requirePurchaser(request);
+  const productId = requiredString(request.body.productId, 'productId');
+  const participantId = requiredString(request.body.participantId, 'participantId');
+  await assertParticipantAccessible(actor, participantId);
+  const parentProfileId = parentProfileIdForActor(actor, request.body.parentProfileId);
+  const foundation = FOUNDATIONS[optionalString(request.body.foundation) || 'patron_deti'];
+  if (!foundation) throw httpError('Neznámá nadace.', 400);
+
+  const product = await ensureProductCapacity(productId);
+  const orgId = product.org_id || VYS_ORG_ID;
+  const { org, settings } = await loadFoundationOrg(orgId);
+  if (!settings.patronDeti.enabled) throw httpError('Klub zatím žádosti o příspěvek od nadace nepřijímá.', 409);
+  if (!FOUNDATION_PRODUCT_TYPES.has(String(product.type))) throw httpError('O příspěvek od nadace jde požádat jen u kroužku nebo tábora.', 409);
+  const amount = Math.round(Number(product.price) || 0);
+  if (amount < foundation.minAmount) {
+    throw httpError(`${foundation.name} přispívá od ${foundationCzk(foundation.minAmount)}, tahle aktivita stojí ${foundationCzk(amount)}.`, 409);
+  }
+
+  const story = String(request.body.story || '').trim();
+  if (story.length < 40) throw httpError('Napište prosím pár vět o tom, proč o příspěvek žádáte (aspoň 40 znaků).', 400);
+  if (story.length > 3000) throw httpError('Text je moc dlouhý, zkraťte ho prosím pod 3 000 znaků.', 400);
+  const garantName = optionalString(request.body.garantName);
+  if (!garantName || garantName.length < 3) throw httpError('Vyplňte jméno patrona, třeba sociální pracovnice nebo učitele.', 400);
+  const garantEmail = normalizedEmail(request.body.garantEmail);
+  const garantPhone = optionalString(request.body.garantPhone);
+  if (optionalString(request.body.garantEmail) && !garantEmail) throw httpError('E-mail patrona nevypadá správně.', 400);
+  if (!garantEmail && !garantPhone) throw httpError('Doplňte na patrona e-mail nebo telefon, ať ho nadace může kontaktovat.', 400);
+  if (request.body.consent !== true) throw httpError('Bez souhlasu s předáním údajů nadaci žádost poslat nejde.', 400);
+
+  const { data: participant, error: participantError } = await supabase
+    .from('participants')
+    .select('id,first_name,last_name,date_of_birth,address,parent_name,parent_phone')
+    .eq('id', participantId)
+    .maybeSingle();
+  if (participantError) throw participantError;
+  const participantName = optionalString([participant?.first_name, participant?.last_name].filter(Boolean).join(' '))
+    || requiredString(request.body.participantName, 'participantName');
+  await assertRequiredDocumentsSigned(product, participantId, participantName);
+  const trainingDays = resolveTrainingDaysSelection(product, request.body.trainingDays);
+
+  const { data: openRequests, error: openError } = await supabase
+    .from('foundation_requests')
+    .select('id')
+    .eq('participant_id', participantId)
+    .in('product_id', capacityProductIds(product))
+    .in('status', FOUNDATION_OPEN_STATUSES)
+    .limit(1);
+  if (openError) throw openError;
+  if (openRequests && openRequests.length > 0) throw httpError('Pro tohle dítě už žádost o příspěvek na tenhle kroužek běží.', 409);
+
+  const { data: parentProfile } = await supabase
+    .from('app_profiles')
+    .select('name,email,phone')
+    .eq('id', parentProfileId)
+    .maybeSingle();
+  const now = new Date().toISOString();
+  const row = {
+    id: `fr-${crypto.randomUUID()}`,
+    org_id: orgId,
+    foundation: foundation.key,
+    status: 'sent',
+    parent_profile_id: parentProfileId,
+    participant_id: participantId,
+    participant_name: participantName,
+    product_id: product.id,
+    product_title: product.title,
+    product_type: product.type,
+    place: product.place,
+    amount,
+    training_days: trainingDays && trainingDays.length > 0 ? trainingDays : null,
+    parent_name: optionalString(parentProfile?.name) || optionalString(participant?.parent_name),
+    parent_email: normalizedEmail(parentProfile?.email) || normalizedEmail(actor.email),
+    parent_phone: optionalString(request.body.parentPhone) || optionalString(parentProfile?.phone) || optionalString(participant?.parent_phone),
+    child_birth_date: optionalString(participant?.date_of_birth),
+    child_address: optionalString(participant?.address),
+    story,
+    garant_name: garantName,
+    garant_role: optionalString(request.body.garantRole),
+    garant_email: garantEmail,
+    garant_phone: garantPhone,
+    consent_at: now,
+    consent_version: FOUNDATION_CONSENT_VERSION,
+    created_at: now,
+    updated_at: now,
+  };
+  const { data: inserted, error: insertError } = await supabase.from('foundation_requests').insert(row).select('*').single();
+  if (insertError) throw insertError;
+
+  let delivery = { to: null, sent: false };
+  try {
+    delivery = await sendFoundationRequestEmail(inserted, org, settings);
+  } catch (sendError) {
+    // Žádost zůstává uložená; admin ji vidí jako neodeslanou a pošle znovu.
+    console.error(`Foundation request email failed for ${inserted.id}:`, sendError?.message || sendError);
+  }
+  const { data: saved, error: savedError } = await supabase
+    .from('foundation_requests')
+    .update({ sent_to: delivery.to, sent_at: delivery.sent ? new Date().toISOString() : null, updated_at: new Date().toISOString() })
+    .eq('id', inserted.id)
+    .select('*')
+    .single();
+  if (savedError) console.error(`Foundation request delivery log failed for ${inserted.id}:`, savedError);
+  const result = saved || inserted;
+  await notifyParentAboutFoundation(result, 'submitted');
+  response.status(201).json({ request: foundationRequestForParent(result) });
+}));
+
+app.post('/api/parent/foundation-requests/:id/cancel', asyncRoute(async (request, response) => {
+  requireServices();
+  const actor = await requireParentOrAdmin(request);
+  const row = await loadFoundationRequest(request.params.id);
+  if (actor.role !== 'admin' && row.parent_profile_id !== actor.id) throw httpError('Tahle žádost nepatří k tvému účtu.', 403);
+  const updated = await cancelFoundationRequest(row);
+  response.json({ request: foundationRequestForParent(updated) });
+}));
+
+app.get('/api/admin/foundation-requests', asyncRoute(async (request, response) => {
+  requireServices();
+  const profile = await requireAdmin(request);
+  const orgId = await adminOrgId(profile);
+  const [{ settings }, listResult] = await Promise.all([
+    loadFoundationOrg(orgId),
+    supabase.from('foundation_requests').select('*').eq('org_id', orgId).order('created_at', { ascending: false }).limit(200),
+  ]);
+  if (listResult.error) throw listResult.error;
+  response.json({ settings: foundationSettingsForAdmin(settings), requests: (listResult.data || []).map(foundationRequestForAdmin) });
+}));
+
+app.post('/api/admin/foundation-requests/:id/action', asyncRoute(async (request, response) => {
+  requireServices();
+  const profile = await requireAdmin(request);
+  const orgId = await adminOrgId(profile);
+  const row = await loadFoundationRequest(request.params.id);
+  if (String(row.org_id) !== String(orgId)) throw httpError('Žádost patří jiné organizaci.', 403);
+  const action = requiredString(request.body.action, 'action');
+  const note = optionalString(request.body.note)?.slice(0, 1000) || null;
+  let updated;
+  if (action === 'approve') updated = await approveFoundationRequest(row, { via: 'admin', note });
+  else if (action === 'reject') updated = await rejectFoundationRequest(row, { via: 'admin', note });
+  else if (action === 'funds') updated = await recordFoundationFunds(row, request.body.amount);
+  else if (action === 'cancel') updated = await cancelFoundationRequest(row);
+  else if (action === 'resend') updated = await resendFoundationRequest(row);
+  else if (action === 'resync') updated = await resyncFoundationPurchase(row);
+  else throw httpError('Neznámá akce.', 400);
+  response.json({ request: foundationRequestForAdmin(updated) });
+}));
+
+app.get('/api/admin/foundation-settings', asyncRoute(async (request, response) => {
+  requireServices();
+  const profile = await requireAdmin(request);
+  const orgId = await adminOrgId(profile);
+  const { settings } = await loadFoundationOrg(orgId);
+  response.json({ settings: foundationSettingsForAdmin(settings) });
+}));
+
+app.put('/api/admin/foundation-settings', asyncRoute(async (request, response) => {
+  requireServices();
+  const profile = await requireAdmin(request);
+  const orgId = await adminOrgId(profile);
+  const { org } = await loadFoundationOrg(orgId);
+
+  const rawEmail = optionalString(request.body.patronDetiEmail);
+  const email = rawEmail ? normalizedEmail(rawEmail) : null;
+  if (rawEmail && !email) throw httpError('E-mail nadace nevypadá správně.', 400);
+  const rawAccount = optionalString(request.body.bankAccount);
+  const account = rawAccount ? rawAccount.replace(/\s+/g, '').toUpperCase() : null;
+  if (account && !/^(\d{1,6}-)?\d{2,10}\/\d{4}$/.test(account) && !/^CZ\d{22}$/.test(account)) {
+    throw httpError('Číslo účtu zadej ve tvaru 123456789/0100 (nebo IBAN CZ…).', 400);
+  }
+
+  const current = org.foundation_settings && typeof org.foundation_settings === 'object' ? org.foundation_settings : {};
+  const next = {
+    ...current,
+    patron_deti: { ...(current.patron_deti || {}), enabled: request.body.patronDetiEnabled === true, email },
+    bank_account: account,
+  };
+  const { data, error } = await supabase
+    .from('organizations')
+    .update({ foundation_settings: next })
+    .eq('id', orgId)
+    .select('id,foundation_settings')
+    .single();
+  if (error) throw error;
+  response.json({ settings: foundationSettingsForAdmin(foundationSettingsFromOrg(data)) });
 }));
 
 app.post('/api/participants/manual', asyncRoute(async (request, response) => {
