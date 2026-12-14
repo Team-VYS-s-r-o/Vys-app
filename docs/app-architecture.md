@@ -880,7 +880,7 @@ nepřečtených a chat se otevře na té, kde něco čeká.
 | Endpoint | Co dělá |
 |---|---|
 | `GET /api/chat/unread` | `{ unread, conversations }` pro kuličku (rodič, trenér; admin = podpora rodičů i trenérů) |
-| `GET /api/chat/overview` | konverzace + kontakty, kterým jde napsat. Admin: `?scope=parents` (výchozí), `coaches`, `oversight` (rodič ↔ trenér, jen čtení) a `unreadByScope { parents, coaches }` pro obě záložky naráz |
+| `GET /api/chat/overview` | konverzace + kontakty, kterým jde napsat. Admin: `?scope=parents`, `coaches`, `oversight` (rodič ↔ trenér, jen čtení), bez `scope` rodiče i trenéři naráz (tak se ptá appka); `unreadByScope { parents, coaches }` je vždy za obě záložky |
 | `POST /api/chat/conversations` | najde nebo založí vlákno: rodič `{kind:'coach', coachId}` / `{kind:'support'}`, trenér `{kind:'coach', parentProfileId}` / `{kind:'coach_support'}`, admin `{kind:'support', parentProfileId}` / `{kind:'coach_support', coachId}` |
 | `GET /api/chat/conversations/:id` | zprávy (posledních 200) + karta „kdo píše“ + `canWrite`; otevření označí přečtené (`?peek=1` ne) |
 | `POST /api/chat/conversations/:id/read` | označí přečtené |
@@ -900,16 +900,26 @@ nepřečtených a chat se otevře na té, kde něco čeká.
   Oznámení **cinká** (`sound: 'default'`, Android kanál `default` s nejvyšší důležitostí, `lib/push.ts`) a nese
   `data: { type: 'chat', conversationId }`: klepnutí otevře rovnou tu konverzaci (`chat-launcher.tsx`,
   `useLastNotificationResponse`; funguje až v buildu, který chat obsahuje). Cinká jen tomu, kdo má oznámení povolená.
-  Podpora: push dostanou všichni admini klubu a v nadpisu mají „· rodič“ nebo „· trenér“. E-mail se neposílá nikdy.
+  Podpora: push dostanou všichni admini klubu a v nadpisu mají „· rodič“ nebo „· trenér“, ale jen ti, kdo se správcovským
+  účtem přihlásili v telefonní appce (15. 12. v Team VYS zatím nikdo ze 3). Web cinkat neumí. E-mail se neposílá nikdy.
+- **Komu telefon cinká:** účtu rodiče, trenéra nebo správce, který se v něm přihlásil naposledy (účastník a koordinátor
+  se k oznámením nepřihlašují). Token (`push_tokens.token`) patří telefonu, ne člověku;
+  při přihlášení jiného účtu ho ten nový převezme (trigger `push_tokens_takeover`, migrace
+  `20261215002500_push_token_takeover.sql`, platí i pro starší appky). Dřív zápis druhého účtu potichu odmítlo RLS a telefon
+  cinkal dál prvnímu. Samotné odhlášení token nemaže, oznámení chodí starému účtu, dokud se nepřihlásí někdo jiný.
 - Prázdné vlákno (založené, bez zprávy) se v seznamech neukazuje.
 
 **Appka** (`vys-aplikace`): `lib/chat-api.ts`, `hooks/use-chat.ts` (jeden Realtime kanál, obnova při návratu do popředí,
-pojistka 60 s), `components/chat/chat-screen.tsx` (jedna obrazovka pro obě role, záložku drží parametr `?zalozka=podpora|lide`
-a otevřené vlákno `?konverzace=`; záložky jsou `components/animated/segmented.tsx` s počtem v poli `badge`; systémové Zpět
+pojistka 60 s), `components/chat/chat-screen.tsx` (jedna obrazovka pro rodiče, trenéra i správce; které záložky kdo má, je
+v `CHAT_TABS` a `chatTabOf` v `lib/chat-api.ts`, záložku drží parametr `?zalozka=podpora|rodice|treneri` a otevřené vlákno
+`?konverzace=`; záložky jsou `components/animated/segmented.tsx` s počtem v poli `badge`; systémové Zpět
 na Androidu zavře vlákno, ne celé Zprávy), `components/chat/chat-launcher.tsx` (rodič: tlačítko vedle zvonečku, trenér:
 v hlavičce; kulička s počtem nepřečtených). Obrazovky `app/(parent)/chat.tsx` a `app/(coach)/coach-chat.tsx`.
 **Past:** `/zpravy` už patří koordinátorovi (hromadné zprávy kraji). Dvě obrazovky se stejným jménem v různých skupinách
 mají stejnou adresu a po obnovení stránky vyhraje jedna z nich, proto má chat vlastní jména.
+**Správce klubu v appce** se přihlašuje do trenérské části, takže chat otevírá stejným tlačítkem na `/coach-chat`. Má tam
+záložky Rodiče | Trenéři, vidí jména lidí, kteří klubu píšou, a odpovídá za podporu. Kdo se dívá, bere obrazovka z odpovědi
+serveru (`overview.role`), přihlášení je jen odhad, než seznam dorazí. „Napsat …“ ukáže prvních 40 jmen, zbytek najde hledání.
 
 **Vzhled seznamu (David 14. 12.: „víc přehledné, podobně jako Instagram, pořád je tam moc textu“):** řádek = kulatá fotka
 nebo iniciály, jméno, šedě křestní jména dětí (`who`), jeden řádek náhledu a čas. „Nezaplaceno“ oranžově jen tam, kde to
@@ -935,7 +945,8 @@ lokálním testem serveru proti náhradní databázi, právy zkoušenými v tran
 
 **Verze v telefonech:** chat je v nativní appce od **1.0.14** (iOS 59, Android 53, commit `c923c494`), ale ještě **bez
 záložek**, build vznikl před nimi; ty přijdou s dalším buildem. Trenér v 1.0.14 vidí podporu v seznamu jako „Podpora · klub“
-a poprvé jí napíše přes „Napsat rodiči“, kde je první (ověřeno 15. 12.: obrazovky z 1.0.14 s daty nového serveru). Odpovědi
+a poprvé jí napíše přes „Napsat rodiči“, kde je první (ověřeno 15. 12.: obrazovky z 1.0.14 s daty nového serveru). Správce
+v 1.0.14 vidí jeden seznam se jmény rodičů i trenérů. Odpovědi
 serveru proto neměnit tak, aby jim 1.0.14 nerozuměla. Kdo má starší verzi, dostává push s textem zprávy a odpoví na webu appky.
 
 **Co chybí / na příště:** přílohy a fotky chat neumí; koordinátor v chatu není; staré zprávy se samy nemažou
