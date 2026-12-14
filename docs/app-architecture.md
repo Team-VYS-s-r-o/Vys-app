@@ -720,18 +720,21 @@ v bloku „Příspěvky od nadací“, tabulka `foundation_requests` (migrace `2
 
 Cíl: další klub se rozjede sám, bez zásahu do kódu a bez Davida.
 
-**Platby klubu = Stripe Connect, přímé platby.** Klub klikne v adminu nahoře na „Začít“, průvodce mu řekne,
-co si připravit, a tlačítko „Pokračovat ke Stripu“ →
+**Platby klubu = Stripe Connect, přímé platby.** Klub v adminu otevře Nastavení → Platby od rodičů, klikne na
+„Zapnout platby kartou“, průvodce mu řekne, co si připravit, a tlačítko „Pokračovat ke Stripu“ →
 `POST /api/orgs/connect/onboarding` založí připojený účet s plným Stripe dashboardem
 (`controller.stripe_dashboard.type = full`, poplatky platí klub, ztráty řeší Stripe; záloha `type: 'standard'`)
 a vrátí odkaz na formulář u Stripu. Stav: `GET /api/orgs/connect/status`. Do DB se ukládá jen
 `organizations.stripe_connect_account_id` + `stripe_connect_charges_enabled`.
 
 - **Průvodce pro někoho, kdo o Stripu nikdy neslyšel** (`org-stripe-connect-card.tsx`, `org-stripe-guide.tsx`,
-  společné díly `stripe-guide-parts.tsx`). Dokud platby nejsou zapnuté, žije všechno v pruhu nad celým adminem
-  a v Nastavení se karta plateb neukazuje (bylo by to na stránce dvakrát). Stavy: `none` → `unfinished` → `review`
-  → `active`, k tomu `rejected`. Seznam „Připravte si“ se liší pro živnostníka, spolek a firmu podle toho, co Stripe
-  chce po českých účtech; volba mění jen text, typ podnikání si klub vybere až u Stripu.
+  společné díly `stripe-guide-parts.tsx`). Všechno je v jedné kartě v Nastavení, žádný pruh nad adminem (David
+  14. 12. 2026: ať to není tak nápadné). Stavy: `none` → `unfinished` → `review` → `active`, k tomu `rejected`.
+  Seznam „Připravte si“ se liší pro živnostníka, spolek a firmu podle toho, co Stripe chce po českých účtech;
+  volba mění jen text, typ podnikání si klub vybere až u Stripu.
+- Stav drží celý admin (`useOrgConnect` v `admin-dashboard.tsx`): když je klub na tahu (`none`, `unfinished`,
+  `rejected`), svítí u Nastavení v menu jednička a po otevření sekce zhasne, stejně jako u žádostí trenérů. Návrat ze
+  Stripu (`?stripe=…`, i tlačítkem Zpět) otevře rovnou Nastavení přes `initialSection` v `admin/page.tsx`.
 - Server účtu předem vyplní obor (MCC 7941), popis činnosti a e-mail (`createClubStripeAccount`), protože bez popisu
   by Stripe chtěl adresu webu. Jde to jen před prvním odkazem na formulář. Když to Stripe odmítne, zkusí se účet bez nich.
   Chyby Stripu při zakládání překládá `rethrowClubOnboardingError` (správci česká věta, super adminovi e-mail).

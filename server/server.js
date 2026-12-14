@@ -316,7 +316,7 @@ async function requireOrgStripe(orgId, orgName) {
   const client = await getOrgStripe(orgId);
   if (!client) {
     const label = orgName ? `Klub ${orgName}` : 'Klub';
-    throw httpError(`${label} zatím nemá zapnuté platby kartou. Správce klubu je zapne v administraci.`, 409);
+    throw httpError(`${label} zatím nemá zapnuté platby kartou. Správce klubu je zapne v administraci: Nastavení, část Platby od rodičů.`, 409);
   }
   return client;
 }
@@ -14424,7 +14424,7 @@ async function sendOrgOnboardingEmail(org, adminName, trialEndsAt, { free = fals
     'e-mailem a heslem, které jste si zvolili při registraci.',
     '',
     'První kroky:',
-    '1. Zapněte platby kartou. Hned nahoře v administraci klikněte na „Začít“ a provedeme vás tím krok za krokem. Nic k tomu předem mít nemusíte, zabere to asi čtvrt hodiny a peníze od rodičů chodí rovnou na váš bankovní účet.',
+    '1. Zapněte platby kartou. Dole v menu otevřete Nastavení (svítí u něj jednička) a klikněte na „Zapnout platby kartou“. Provedeme vás tím krok za krokem a nic k tomu předem mít nemusíte. Zabere to asi čtvrt hodiny a peníze od rodičů chodí rovnou na váš bankovní účet.',
     '2. Založte první kroužek nebo lekci.',
     '3. Pozvěte trenéry a pošlete rodičům odkaz na aplikaci.',
     '',
@@ -15028,7 +15028,7 @@ app.get('/api/orgs/connect/status', asyncRoute(async (request, response) => {
 // Vlastní Stripe klíče klubu skončily 14. 12. 2026 — tajný klíč v databázi mohl
 // přečíst každý člen klubu. Klub se teď propojuje tlačítkem (Stripe Connect).
 app.all(['/api/orgs/stripe/status', '/api/orgs/stripe/save-keys', '/api/orgs/stripe/keys'], asyncRoute(async () => {
-  throw httpError('Zadávání Stripe klíčů jsme zrušili. Obnovte stránku a platby kartou zapněte nahoře v administraci.', 410);
+  throw httpError('Zadávání Stripe klíčů jsme zrušili. Obnovte stránku a platby kartou zapněte v Nastavení.', 410);
 }));
 
 // --- E-maily klubu ------------------------------------------------------------
@@ -15087,7 +15087,7 @@ app.put('/api/orgs/payout-stripe', asyncRoute(async (request, response) => {
   const { profile, org } = await requireOrgAdminWithOrg(request);
   // Bez účtu klubu by nebylo s čím klíč porovnat a šel by vložit klíč odjinud.
   if (!org.stripe_connect_account_id) {
-    throw httpError('Nejdřív zapněte platby kartou (nahoře v administraci). Trenéry pak budete platit ze stejného účtu.', 409);
+    throw httpError('Nejdřív zapněte platby kartou (Nastavení, část Platby od rodičů). Trenéry pak budete platit ze stejného účtu.', 409);
   }
 
   const secretKey = String(request.body.secretKey || '').trim();
