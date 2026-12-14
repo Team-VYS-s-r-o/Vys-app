@@ -184,12 +184,18 @@ podle `invoices.gym_place`. Finance, smlouvy a faktury jen s oprávněním `fina
 `GET /api/coordinator/location-file-url` (ověří, že patří do kraje). Appka: `components/coordinator/locations-map.tsx`
 (Leaflet dokument `lib/locations-map-html.ts` — iframe na webu, WebView v nativu): na PC `CoordinatorMapStage`
 = mapa přes celou stránku Přehledu, i pod nadpisem a boční lištou; na telefonu a tabletu `CoordinatorLocationsMap` = karta.
-Blízká města se na mapě sama rozestoupí (`spreadPins`). Stejná mapa pro admina
-je v aplikacevys.cz (`locations-overview-map.tsx`), ta si data skládá v prohlížeči.
+Mapa se otevře přesně na místech koordinátora. Město s víc halami nese v `locations[].spots` totéž pro každou halu
+a po přiblížení se na ně rozpadne; starší server bez `spots` ukáže jen města. Rozložení bublin počítá
+`lib/map-pin-layout.ts` (text skriptu pro mapovou stránku, stejný výpočet jako v adminu — měnit obojí).
+Stejná mapa pro admina je v aplikacevys.cz (`locations-overview-map.tsx`), ta si data skládá v prohlížeči.
 
 **Mapa kroužků v adminu:** výřez podle míst klubu (klub jen z Prahy vidí Prahu), město s víc halami se po přiblížení
 rozpadne na haly (`LocationOverview.spots`, skládá `buildLocationOverviews`). Rozložení bublin = čistý výpočet
 `src/components/admin/map-pin-layout.ts`. Nájem hal rozepisuje po kroužcích `buildLocationFinance` (`actualRentByCourse`).
+
+**Společné pasti map (Leaflet):** přiblížení po čtvrtinách stupně (`zoomSnap: 0.25`) dělá na švech dlaždic bílé čáry —
+drží je `outline: 1px solid transparent` na `.leaflet-tile` (admin, koordinátor, teamvys.cz), nemazat. Enter na bublině
+Leaflet sám neobslouží, každá mapa má vlastní `keydown`; na teamvys.cz až po `fitBounds`, dřív prvky bublin neexistují.
 
 **Barvy koordinátorů na mapě:** kolečko špendlíku nese barvu koordinátora, kterému město patří (podle `products.region`);
 město bez koordinátora je černé. Barvy žijí v `organizations.feature_flags.coordinator_colors` (`{ <id>: '#RRGGBB' }`),
