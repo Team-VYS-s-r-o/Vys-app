@@ -720,13 +720,23 @@ v bloku „Příspěvky od nadací“, tabulka `foundation_requests` (migrace `2
 
 Cíl: další klub se rozjede sám, bez zásahu do kódu a bez Davida.
 
-**Platby klubu = Stripe Connect, přímé platby.** Klub klikne v adminu na „Propojit Stripe“
-(`org-stripe-connect-card.tsx`: pruh nahoře, dokud to nemá hotové, a karta v Nastavení) →
+**Platby klubu = Stripe Connect, přímé platby.** Klub klikne v adminu nahoře na „Začít“, průvodce mu řekne,
+co si připravit, a tlačítko „Pokračovat ke Stripu“ →
 `POST /api/orgs/connect/onboarding` založí připojený účet s plným Stripe dashboardem
 (`controller.stripe_dashboard.type = full`, poplatky platí klub, ztráty řeší Stripe; záloha `type: 'standard'`)
 a vrátí odkaz na formulář u Stripu. Stav: `GET /api/orgs/connect/status`. Do DB se ukládá jen
 `organizations.stripe_connect_account_id` + `stripe_connect_charges_enabled`.
 
+- **Průvodce pro někoho, kdo o Stripu nikdy neslyšel** (`org-stripe-connect-card.tsx`, `org-stripe-guide.tsx`,
+  společné díly `stripe-guide-parts.tsx`). Dokud platby nejsou zapnuté, žije všechno v pruhu nad celým adminem
+  a v Nastavení se karta plateb neukazuje (bylo by to na stránce dvakrát). Stavy: `none` → `unfinished` → `review`
+  → `active`, k tomu `rejected`. Seznam „Připravte si“ se liší pro živnostníka, spolek a firmu podle toho, co Stripe
+  chce po českých účtech; volba mění jen text, typ podnikání si klub vybere až u Stripu.
+- Server účtu předem vyplní obor (MCC 7941), popis činnosti a e-mail (`createClubStripeAccount`), protože bez popisu
+  by Stripe chtěl adresu webu. Jde to jen před prvním odkazem na formulář. Když to Stripe odmítne, zkusí se účet bez nich.
+  Chyby Stripu při zakládání překládá `rethrowClubOnboardingError` (správci česká věta, super adminovi e-mail).
+- `refresh_url` (`?stripe=znovu`) Stripe použije i u zamítnutého účtu. Formulář se proto sám otevře znovu nejvýš jednou
+  za 2 minuty (`sessionStorage`), jinak by se stránka zacyklila.
 - Server platí za klub platformním klíčem s hlavičkou `Stripe-Account`: `getOrgStripe(orgId)` /
   `getProductOrgStripe(product)` vrací `stripeForAccount(acct_…)`. Team VYS dál dostává platformní `stripe`.
   **Vlastní klíče klubů skončily**, sloupce `stripe_secret_key/_publishable_key/_webhook_secret` jsou smazané
@@ -746,7 +756,7 @@ a vrátí odkaz na formulář u Stripu. Stav: `GET /api/orgs/connect/status`. Do
 - **Oprávnění klíče:** server jede na restricted klíči. Pro kluby potřebuje ve sloupci „Connect“ zápis na
   PaymentIntents, Checkout Sessions, Refunds, Customers a Subscriptions a u vlastního účtu Webhook Endpoints.
   Když něco chybí, rodič dostane obecnou hlášku a super adminovi přijde e-mail s názvem oprávnění
-  (`notifyPlatformStripeProblem`, nejvýš jednou za 12 h). **Naostro to k 14. 12. nikdo nevyzkoušel** —
+  (`notifyPlatformStripeProblem`, pro každou adresu nejvýš jednou za 12 h). **Naostro to k 14. 12. nikdo nevyzkoušel** —
   živý zkušební účet s plným dashboardem nejde přes API smazat.
 - Jen pro Team VYS zůstává: Meta pixel/CAPI, sourozenecká sleva, dárkové poukazy.
 
@@ -763,7 +773,9 @@ Chyby ze Stripu klubu nesou příznak `clubPayoutStripe` a obsluha chyb je přel
 chybí oprávnění) místo hlášky „potíž na naší straně“. Endpointy: `GET/PUT/DELETE /api/orgs/payout-stripe`.
 Poplatky Connectu za účty trenérů platí Stripu klub. Naostro nevyzkoušeno.
 
-Karta v adminu je **průvodce o třech krocích** (klíč → Connect → rezerva), protože klíč a Connect si klub
+Na výplaty přijde řada **až po zapnutí plateb** (účet klubu do té doby neexistuje): karta to napíše a server klíč
+bez účtu klubu odmítne (409). Pak se kroky rozbalí na tlačítko „Nastavit výplaty“, kdo trenéry neplatí, je nevidí.
+Karta je **průvodce o třech krocích** (klíč → Connect → rezerva), protože klíč a Connect si klub
 musí ve Stripu vytvořit sám a nesmí u toho tápat: u každého kroku je přesně, co ve Stripu kliknout, odkaz
 na správnou stránku a po návratu do okna adminu se stav ověří sám (`focus`/`visibilitychange`). Když Stripe
 Connect nezapne hned, karta nabídne hotovou zprávu pro jeho podporu i s číslem účtu. Třetí krok dělá server

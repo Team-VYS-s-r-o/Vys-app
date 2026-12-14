@@ -316,7 +316,7 @@ async function requireOrgStripe(orgId, orgName) {
   const client = await getOrgStripe(orgId);
   if (!client) {
     const label = orgName ? `Klub ${orgName}` : 'Klub';
-    throw httpError(`${label} zatím nemá zapnuté platby kartou. Správce klubu je zapne v administraci v části Platby od rodičů.`, 409);
+    throw httpError(`${label} zatím nemá zapnuté platby kartou. Správce klubu je zapne v administraci.`, 409);
   }
   return client;
 }
@@ -485,13 +485,15 @@ function stripeProblemText(error) {
   return String(error?.message || error || 'neznámá chyba').replace(/\b(rk|sk|pk|whsec)_(live|test)_[A-Za-z0-9*.…]+/g, '$1_$2_…');
 }
 
-// Super admin dostane e-mail, když platformnímu klíči chybí oprávnění. Nejvýš
-// jednou za 12 hodin, ať se schránka nezaplní při každém pokusu o platbu.
+// Super admin dostane e-mail, když u klubu narazíme na potíž se Stripem (typicky
+// platformnímu klíči chybí oprávnění). Pro každé místo nejvýš jednou za 12 hodin,
+// ať se schránka nezaplní při každém pokusu o platbu.
 async function notifyPlatformStripeProblem(error, where) {
   try {
-    const { data: last } = await supabase.from('platform_secrets').select('value').eq('key', 'stripe_problem_notice').maybeSingle();
+    const noticeKey = `stripe_problem_notice:${where}`;
+    const { data: last } = await supabase.from('platform_secrets').select('value').eq('key', noticeKey).maybeSingle();
     if (last?.value?.at && Date.now() - new Date(last.value.at).getTime() < 12 * 60 * 60 * 1000) return;
-    await supabase.from('platform_secrets').upsert({ key: 'stripe_problem_notice', value: { at: new Date().toISOString(), where } }, { onConflict: 'key' });
+    await supabase.from('platform_secrets').upsert({ key: noticeKey, value: { at: new Date().toISOString(), where } }, { onConflict: 'key' });
 
     const emailer = paymentEmailer();
     const recipients = emailer ? await superAdminEmails() : [];
@@ -499,14 +501,14 @@ async function notifyPlatformStripeProblem(error, where) {
     await emailer.sendMail({
       from: smtpFrom,
       to: recipients.join(', '),
-      subject: 'Stripe: serveru chybí oprávnění pro platby klubů',
+      subject: 'Stripe: potíž s platbami klubů',
       text: [
-        'Server narazil na chybějící oprávnění Stripe klíče.',
+        'Server u klubu narazil na potíž se Stripem.',
         '',
         `Kde: ${where}`,
         `Co řekl Stripe: ${stripeProblemText(error)}`,
         '',
-        'Oprava: Stripe → Developers → API keys → klíč, který používá server → přidat oprávnění, které Stripe jmenuje výš.',
+        'Když Stripe píše o oprávnění (permissions): Stripe → Developers → API keys → klíč, který používá server → přidat oprávnění, které Stripe jmenuje výš.',
         'U plateb klubů jde o sloupec „Connect“ (akce na připojených účtech).',
         '',
         'Dokud to nebude opravené, platby kartou u klubů mimo Team VYS neprojdou. Team VYS se to netýká.',
@@ -14358,7 +14360,7 @@ async function sendOrgOnboardingEmail(org, adminName, trialEndsAt, { free = fals
     'e-mailem a heslem, které jste si zvolili při registraci.',
     '',
     'První kroky:',
-    '1. V Nastavení klikněte na „Propojit Stripe“, ať vám rodiče můžou platit kartou. Zabere to asi 10 minut a peníze chodí rovnou na váš účet.',
+    '1. Zapněte platby kartou. Hned nahoře v administraci klikněte na „Začít“ a provedeme vás tím krok za krokem. Nic k tomu předem mít nemusíte, zabere to asi čtvrt hodiny a peníze od rodičů chodí rovnou na váš bankovní účet.',
     '2. Založte první kroužek nebo lekci.',
     '3. Pozvěte trenéry a pošlete rodičům odkaz na aplikaci.',
     '',
@@ -14775,7 +14777,7 @@ async function requireOrgAdminWithOrg(request) {
 
   const { data: org, error: orgError } = await supabase
     .from('organizations')
-    .select('id,name,contact_email,subscription_status,stripe_connect_account_id,stripe_connect_charges_enabled')
+    .select('id,name,contact_email,sport_type,subscription_status,stripe_connect_account_id,stripe_connect_charges_enabled')
     .eq('id', orgId)
     .maybeSingle();
   if (orgError) throw orgError;
@@ -14810,28 +14812,69 @@ async function requireAnyAdminOrg(request) {
 // Správce klubu: založit (nebo dokončit) Stripe účet klubu. Účet je klubu — má
 // k němu plný Stripe dashboard, platí si poplatky Stripu a případné ztráty řeší
 // Stripe s ním. My k němu máme jen přístup platformy, žádné klíče si neukládáme.
+//
+// Obor a popis činnosti vyplníme za něj: na předvyplněné se Stripe neptá, správce je
+// na konci jen potvrdí. Bez popisu by Stripe chtěl adresu webu a klub, který web nemá,
+// by se tam zasekl. Předvyplnit jde jen teď, po prvním odkazu na formulář už ne.
+const STRIPE_MCC_SPORTS_CLUBS = '7941';
+
+function clubStripeDescription(org) {
+  const sport = (optionalString(org.sport_type) || '').replace(/\s+/g, ' ').slice(0, 60).trim();
+  return `Sportovní kroužky, tréninky a lekce${sport ? ` (${sport})` : ''}. Rodiče a účastníci je platí předem kartou v aplikaci.`;
+}
+
 async function createClubStripeAccount(org) {
-  const base = {
+  const minimal = {
     country: 'CZ',
     email: org.contact_email || undefined,
     business_profile: { name: org.name },
     metadata: { org_id: org.id, org_name: org.name },
   };
-  try {
-    return await stripe.accounts.create({
-      ...base,
-      controller: {
-        stripe_dashboard: { type: 'full' },
-        fees: { payer: 'account' },
-        losses: { payments: 'stripe' },
+  const controller = {
+    stripe_dashboard: { type: 'full' },
+    fees: { payer: 'account' },
+    losses: { payments: 'stripe' },
+  };
+  const attempts = [
+    {
+      ...minimal,
+      controller,
+      business_profile: {
+        name: org.name,
+        mcc: STRIPE_MCC_SPORTS_CLUBS,
+        product_description: clubStripeDescription(org),
+        support_email: org.contact_email || undefined,
       },
-    });
-  } catch (controllerError) {
-    if (controllerError?.type !== 'StripeInvalidRequestError') throw controllerError;
+    },
+    // Když Stripe předvyplněné údaje odmítne, klub kvůli nim nesmí zůstat bez účtu.
+    { ...minimal, controller },
     // Starší nastavení platformy: stejný účet se dřív zakládal jako „standard“.
-    console.warn(`Stripe account with controller properties refused for org ${org.id}: ${controllerError.message}. Retrying as standard.`);
-    return stripe.accounts.create({ ...base, type: 'standard' });
+    { ...minimal, type: 'standard' },
+  ];
+
+  let refused;
+  for (const params of attempts) {
+    try {
+      return await stripe.accounts.create(params);
+    } catch (error) {
+      if (error?.type !== 'StripeInvalidRequestError') throw error;
+      refused = error;
+      console.warn(`Stripe refused a club account for org ${org.id}: ${stripeProblemText(error)}`);
+    }
   }
+  throw refused;
+}
+
+// Správce klubu o Stripu nemusí nic vědět, takže místo anglické hlášky dostane větu,
+// co má udělat. Co se doopravdy stalo, se dozví super admin.
+async function rethrowClubOnboardingError(error, org) {
+  if (typeof error?.type !== 'string' || !error.type.startsWith('Stripe')) throw error;
+  console.error(`Stripe onboarding failed for org ${org.id}:`, error.type, error.code || '', stripeProblemText(error));
+  if (['StripeConnectionError', 'StripeAPIError', 'StripeRateLimitError'].includes(error.type)) {
+    throw httpError('Stripe teď neodpovídá. Zkuste to prosím za pár minut znovu.', 503);
+  }
+  await notifyPlatformStripeProblem(error, 'založení Stripe účtu klubu');
+  throw httpError('Účet u Stripu teď nejde založit. Chyba je na naší straně a už o ní víme, zkuste to prosím později.', 503);
 }
 
 app.post('/api/orgs/connect/onboarding', asyncRoute(async (request, response) => {
@@ -14856,7 +14899,7 @@ app.post('/api/orgs/connect/onboarding', asyncRoute(async (request, response) =>
 
   let accountId = org.stripe_connect_account_id;
   if (!accountId) {
-    const account = await createClubStripeAccount(org);
+    const account = await createClubStripeAccount(org).catch((error) => rethrowClubOnboardingError(error, org));
     accountId = account.id;
 
     // Jen když mezitím nevznikl jiný — dvojklik nesmí klubu založit dva účty.
@@ -14879,7 +14922,7 @@ app.post('/api/orgs/connect/onboarding', asyncRoute(async (request, response) =>
     refresh_url: refreshUrl,
     return_url: returnUrl,
     type: 'account_onboarding',
-  });
+  }).catch((error) => rethrowClubOnboardingError(error, org));
 
   response.json({ accountId, onboardingUrl: accountLink.url });
 }));
@@ -14921,7 +14964,7 @@ app.get('/api/orgs/connect/status', asyncRoute(async (request, response) => {
 // Vlastní Stripe klíče klubu skončily 14. 12. 2026 — tajný klíč v databázi mohl
 // přečíst každý člen klubu. Klub se teď propojuje tlačítkem (Stripe Connect).
 app.all(['/api/orgs/stripe/status', '/api/orgs/stripe/save-keys', '/api/orgs/stripe/keys'], asyncRoute(async () => {
-  throw httpError('Zadávání Stripe klíčů jsme zrušili. Obnovte stránku a použijte tlačítko Propojit Stripe.', 410);
+  throw httpError('Zadávání Stripe klíčů jsme zrušili. Obnovte stránku a platby kartou zapněte nahoře v administraci.', 410);
 }));
 
 // --- E-maily klubu ------------------------------------------------------------
@@ -14978,6 +15021,10 @@ app.get('/api/orgs/payout-stripe', asyncRoute(async (request, response) => {
 app.put('/api/orgs/payout-stripe', asyncRoute(async (request, response) => {
   requireServices();
   const { profile, org } = await requireOrgAdminWithOrg(request);
+  // Bez účtu klubu by nebylo s čím klíč porovnat a šel by vložit klíč odjinud.
+  if (!org.stripe_connect_account_id) {
+    throw httpError('Nejdřív zapněte platby kartou (nahoře v administraci). Trenéry pak budete platit ze stejného účtu.', 409);
+  }
 
   const secretKey = String(request.body.secretKey || '').trim();
   if (!/^(sk|rk)_(live|test)_[A-Za-z0-9]{16,}$/.test(secretKey)) {
@@ -14989,7 +15036,7 @@ app.put('/api/orgs/payout-stripe', asyncRoute(async (request, response) => {
 
   const state = await inspectPayoutKey(secretKey);
   if (state.problem === 'invalid-key') throw httpError('Stripe tenhle klíč nepřijal. Zkopírujte ho prosím znovu celý.', 400);
-  if (state.accountId && org.stripe_connect_account_id && state.accountId !== org.stripe_connect_account_id) {
+  if (state.accountId && state.accountId !== org.stripe_connect_account_id) {
     throw httpError('Klíč patří jinému Stripe účtu, než přes který klub přijímá platby od rodičů. Vložte klíč z toho samého účtu.', 400);
   }
 
@@ -16278,7 +16325,8 @@ app.use((error, request, response, _next) => {
   // ani správci klubu nemá smysl ukazovat název oprávnění — dozví se ho super admin.
   if (error?.type === 'StripePermissionError') {
     console.error(`Stripe permission error on ${request.method} ${request.path}:`, error.message);
-    notifyPlatformStripeProblem(error, `${request.method} ${request.path}`).catch(() => {});
+    // Vzor adresy, ne konkrétní id — jinak by každý trenér nebo platba znamenaly další e-mail.
+    notifyPlatformStripeProblem(error, `${request.method} ${request.route?.path || request.path}`).catch(() => {});
     response.status(503).json({ error: 'Platby kartou teď na naší straně nejsou dostupné. Už o tom víme, zkuste to prosím později.' });
     return;
   }
