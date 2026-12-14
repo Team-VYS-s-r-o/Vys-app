@@ -82,6 +82,13 @@ multi-tenant organizace (`/api/orgs/*`), Stripe webhook a VYS bot (`/api/bot/cha
 s QR vstupenkou `/api/ticket/:id`). QR do aplikace vrací `GET /api/parent/purchases/:id/ticket-link`.
 Trenér vstupenku načte přímo v aplikaci: `POST /api/staff/ticket/scan` `{purchaseId, token}` → jméno, platba,
 podpisy dokumentů, zdravotní údaje (jen čtení).
+**Vstupenky v appce (od 15. 12. 2026):** `components/child-tickets.tsx` — workshop jantarový
+(`workshop-ticket-card.tsx`), tábor zelený (`camp-ticket-card.tsx`), první lekce fialová. Platné jsou
+na Přehledu rodiče u dítěte a nahoře na úvodu účastníka, všechny v Děti → Vstupenky, proběhlé
+u účastníka v „Zakoupeno". Tábor má stejný podepsaný QR jako workshop (do té doby jen nakreslený
+vzorek, který trenér nenačetl). Termín, místo a „co s sebou" se berou z produktu
+(`lib/camp-ticket.ts`, `hooks/use-camp-products.ts`): `event_date`, jinak `primary_meta`.
+Potvrzovací e-mail k táboru QR zatím nemá, workshop ano.
 Dokumenty workshopu mají vlastní šablony (`document_templates`: „Podmínky a storno workshopu",
 „GDPR – workshop" se souhlasem pro kanály hosta). Starší buildy appky u workshopu ukazují jen
 „Mám zájem" → `POST /api/workshop-interests` jim pošle zprávu, kde vstupenku koupit.
@@ -615,7 +622,7 @@ git -c credential.helper= -c "http.https://github.com/.extraheader=Authorization
   **zavřeno 21. 11. 2026** (stejná migrace). Zápisová policy zrušena bez náhrady a rolím `anon`
   i `authenticated` odebrána práva INSERT/UPDATE/DELETE: do `parent_purchases` zapisuje **jen
   server** (service role). Žádný klient tam nepíše — admin jen čte. V appce odstraněn
-  `addParentPurchase`; „Skrýt z profilu" u vypršelé workshop vstupenky ji schová jen v zařízení
+  `addParentPurchase`; „Skrýt z profilu" u proběhlé vstupenky (workshop i tábor) ji schová jen v zařízení
   (`hideParentPurchase`, AsyncStorage), řádek nákupu zůstává jako doklad o platbě.
 - **Kontaktní e-mail je rozdvojený.** `LEGAL_ENTITY` v obchodních podmínkách, `shared/content.ts`
   i `vys-aplikace/lib/public-content.ts` uvádějí **`ahoj@teamvys.cz`**, zatímco Stripe účtenky
@@ -636,6 +643,7 @@ git -c credential.helper= -c "http.https://github.com/.extraheader=Authorization
 - Rodič podepisuje sloty z `document_slots` (šablona `document_templates.body` = intro/clauses/fields) v `vys-aplikace/components/document-slots-checklist.tsx`; brána před platbou `components/purchase-doc-gate.tsx` + server `assertRequiredDocumentsSigned`.
 - **Podpis zapisuje jen server:** `POST /api/course-documents/sign` (`requireParentOrAdmin` + `assertParticipantAccessible`). Ukládá do `course_documents` navíc `signed_by_profile_id`, `signed_by_role` (parent / participant / **admin = zapsáno za rodiče**), `signed_at`, `signed_ip`, `signed_user_agent`, `template_snapshot` (celá šablona, jak ji rodič viděl), `template_version` (sha256 + updated_at), `legal_version`, `app_version`. Nahraný sken jde stejným endpointem (`scan: {path, filename}`), soubor se nahrává do storage z klienta.
 - **Verzování:** podepsaný řádek se nikdy nepřepisuje. Nový podpis téhož slotu = nový řádek `version+1` (id s příponou `-v<N>`), starý dostane `superseded_by`. Čtení aktuálního stavu vždy filtrovat `superseded_by is null` (appka, admin, `assertRequiredDocumentsSigned`, vstupenka).
+- **Podpis před platbou:** nákup ještě neexistuje, proto se ukládá s `purchase_id = presign-<product_id>` (`presignPurchaseId` v `vys-aplikace/lib/course-documents.ts`). Kdo hledá dokumenty k zaplacenému nákupu, musí číst obě id — `useDocumentSlots` to dělá sám a o novém podpisu řekne všem otevřeným místům (`onDocumentSigned`).
 - **RLS** `course_documents parent write`: rodič z klienta nesmí vkládat/měnit řádky se `status='signed'` (čtení přes `scoped read` zůstává). Migrace `20261119120000_course_documents_signature_provenance.sql`.
 - Po podpisu jde rodiči automatický e-mail (SMTP přes `paymentEmailer`, od 12. 12. 2026 všem organizacím pod jejich značkou) se zněním dokumentu, hodnotami a časem podpisu.
 - Admin (aplikacevys.cz, sekce dokumentů) ukazuje u podepsaného řádku kdo · kdy přesně · roli · verzi · IP a náhled „Znění dokumentu v okamžiku podpisu“ ze snapshotu.
