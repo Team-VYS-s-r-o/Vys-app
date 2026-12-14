@@ -535,7 +535,9 @@ kartičky. `teamvys_update_nfc_settings()` / `teamvys_update_org_name()` — zá
       a adminem se stane až po zaplacení nebo pozvánce;
     - `coach` a `coordinator` si při registraci zvolit jde (appka to nabízí), druhou pojistkou je
       `coach_profiles.approval_status` a řádek v `coordinator_profiles`. **Nová oprávnění proto nikdy nevázat jen na
-      `app_profiles.role`** u těchhle dvou rolí.
+      `app_profiles.role`** u těchhle dvou rolí. Na serveru to hlídá `requireCoach` / `requireStaff` (schválený trenér)
+      a `requireCoordinator` (přiřazený kraj), v DB `teamvys_is_approved_coach()` a `teamvys_is_assigned_coordinator()`
+      (od 14. 12. 2026 ji používá `teamvys_set_nfc_card_status`; do té doby stačila samozvaná role).
     Potvrzení e-mailu je v Supabase vypnuté (`mailer_autoconfirm: true`), takže e-mail u účtu není důkaz, že ho člověk
     vlastní: pozvánku na ještě nezaregistrovaný e-mail získá ten, kdo se s ním zaregistruje první. Zkouška triggeru
     bez dat na produkci: `do $$ … insert into auth.users … raise exception … $$` (výjimka vše vrátí zpět).

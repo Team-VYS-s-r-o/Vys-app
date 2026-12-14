@@ -9473,11 +9473,21 @@ function coachCertificateFromRow(row) {
   };
 }
 
+// Roli coach si jde zvolit při registraci — trenérem je až po schválení adminem
+// (coach_profiles.approval_status). Bez téhle kontroly mohl neschválený účet
+// rušit tréninky (e-mail a push ostatním trenérům) nebo si nárokovat odměnu.
 async function requireCoach(request) {
   const profile = await requireAuthenticatedProfile(request);
-  if (profile.role !== 'coach' && profile.role !== 'admin') {
-    throw httpError('Tahle sekce je pouze pro trenéra.', 403);
-  }
+  if (profile.role === 'admin') return profile;
+  if (profile.role !== 'coach') throw httpError('Tahle sekce je pouze pro trenéra.', 403);
+
+  const { data: coach, error } = await supabase
+    .from('coach_profiles')
+    .select('approval_status')
+    .eq('id', profile.id)
+    .maybeSingle();
+  if (error) throw error;
+  if (coach?.approval_status !== 'approved') throw httpError('Trenérský účet ještě není schválený.', 403);
   return profile;
 }
 
@@ -9780,9 +9790,21 @@ app.get('/api/coach-certificates/:id/url', asyncRoute(async (request, response) 
   if (!row) throw httpError('Certifikát nenalezen.', 404);
 
   const sameOrg = (row.org_id || VYS_ORG_ID) === (profile.org_id || VYS_ORG_ID);
+  // Roli coordinator si jde zvolit při registraci — koordinátorem je až ten,
+  // komu admin přiřadil kraj (řádek v coordinator_profiles).
+  let assignedCoordinator = false;
+  if (profile.role === 'coordinator' && sameOrg && row.coach_id !== profile.id) {
+    const { data: coordinatorRow, error: coordinatorError } = await supabase
+      .from('coordinator_profiles')
+      .select('id')
+      .eq('id', profile.id)
+      .maybeSingle();
+    if (coordinatorError) throw coordinatorError;
+    assignedCoordinator = Boolean(coordinatorRow);
+  }
   const allowed = row.coach_id === profile.id
     || (profile.role === 'admin' && sameOrg)
-    || (profile.role === 'coordinator' && sameOrg);
+    || assignedCoordinator;
   if (!allowed) throw httpError('Na tenhle certifikát nemáš přístup.', 403);
 
   const { data: signed, error: signError } = await supabase.storage
