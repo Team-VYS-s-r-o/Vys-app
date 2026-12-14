@@ -147,7 +147,7 @@ Ověřeno 12. 12. na testovací externí organizaci: všechny dotčené tabulky 
 | Koordinátoři a kraje | `module_coordinators` | Admin: Uživatelé → Koordinátoři, záložka Koordinátoři ve Výplatách, filtr krajů, barvy koordinátorů, kraj ve formuláři produktu. Appka: koordinátor vidí jen vysvětlení „Koordinátoři jsou v klubu vypnutí“ (bez lišty, přímé odkazy vedou na něj). Server: koordinátorské endpointy vrací 403. |
 | Profil dítěte (tři stavy) | `shared_mascots`, `shared_leaderboard`, `shared_game`, `shared_arenas`, `shared_attendance_quest_map` | `childProfileMode()`: **simple** = všech pět vypnuto (Přehled se jménem a dalším tréninkem, Docházka = „Moje tréninky“, bez HUD). **rewards** = maskoti + žebříček (klubíčka, bedny s maskoty bez karet a granulí, žebříček klubíček). **game** = všech pět (souboj, automat, arény, trofeje, kamarádi, Cesta). Záložka Cesta (`rewards.tsx`) jen při `shared_attendance_quest_map`. Sekce Hra v adminu jen v `game`. |
 | NFC kartičky | `module_nfc` | Admin: sekce NFC kartičky. Appka: čip v permanentce, NFC sken u trenéra, záloha za kartičku. Docházka jde jen ručně, QR zůstává pro první lekci a vstupenky. Server: `nfcCardStateForParticipant` vrací `enabled: false`, upomínky kartiček 409, forgot-card a nfc-bonus-entry `sent: false, reason: 'module-off'`. `attendance_coins_nfc_only` platí jen se zapnutým NFC (migrace `20261212203000_module_nfc_manual_attendance.sql`). |
-| Chat s rodiči | `module_chat` | Výchozí zapnuto (VYS i nové kluby). Admin: sekce Chat. Appka: tlačítko Zprávy u rodiče a trenéra, obrazovky `chat` a `coach-chat`. Server: `/api/chat/*` vrací `enabled: false` a psaní 403. Zprávy se nemažou. Popis v sekci „Chat“ na konci. |
+| Chat s rodiči a trenéry | `module_chat` | Výchozí zapnuto (VYS i nové kluby). Admin: sekce Chat. Appka: tlačítko Zprávy u rodiče a trenéra, obrazovky `chat` a `coach-chat`. Server: `/api/chat/*` vrací `enabled: false` a psaní 403. Zprávy se nemažou. Popis v sekci „Chat“ na konci. |
 | Tábory | `trainer_camps` | Prodej a docházka táborů. |
 | Workshopy | `trainer_workshop_registration` | Prodej vstupenek a docházka workshopů. |
 
@@ -250,7 +250,7 @@ na Express.
 | `products` | Produkty | kroužky / tábory / workshopy, ceny, trenéři, dokumenty |
 | `documents` | Dokumenty | šablony PDF, DPP šablony |
 | `messages` | Zprávy | broadcasty rodičům i trenérům |
-| `chat` | Chat | podpora rodičů (admin odpovídá) a dohled nad konverzacemi rodič ↔ trenér (jen čtení); `admin-chat.tsx` |
+| `chat` | Chat | záložky Rodiče a Trenéři (admin odpovídá jako podpora klubu), v Trenérech dole zprávy trenérů s rodiči (jen čtení); `admin-chat.tsx` |
 | `voting` | Hlasování | triky týdne (jen VYS) |
 | `coaches` | Trenéři | profily, schvalování, DPP, docházka, XP, finance |
 | `coordinators` | Koordinátoři | regionální koordinátoři a provize |
@@ -842,19 +842,26 @@ karty, IČO nepovinné → `POST /api/orgs/register` s `inviteCode` založí klu
 `stripe_customer_id` (bez schvalování) přes `provisionOrganization` a pošle uvítací e-mail s prvními kroky.
 Klub zdarma = `active` + prázdné `stripe_customer_id`; do příjmu v přehledu organizací se nepočítá.
 
-## Chat: rodič ↔ trenér a rodič ↔ podpora klubu (od 14. 12. 2026)
+## Chat: rodič ↔ trenér, rodič i trenér ↔ podpora klubu (od 14. 12. 2026)
 
 David: „chat přehledný, trenér i admin hned uvidí, kdo píše, rodič a jeho dítě, jestli platil, kam chodí na trénink“.
-Rodič smí napsat **trenérovi svého dítěte** a **podpoře klubu** (admin). Nikomu jinému. Hromadné zprávy
-(broadcasty, sekce Zprávy) zůstaly beze změny, chat je vedle nich.
+Rodič smí napsat **trenérovi svého dítěte** a **podpoře klubu** (admin), trenér **rodičům dětí ze svých kroužků** a
+**podpoře klubu**. Nikomu jinému. Hromadné zprávy (broadcasty, sekce Zprávy) zůstaly beze změny, chat je vedle nich.
 
-**Tabulky** (migrace `20261214150000_chat.sql`, obě s `org_id`):
-- `chat_conversations` — `kind` `'coach'` (rodič + trenér) nebo `'support'` (rodič + klub, jedno vlákno na rodiče
-  sdílené všemi adminy klubu). Jména obou stran, poslední zpráva (náhled 140 znaků), počítadla `parent_unread` /
-  `staff_unread` a `parent_read_at` / `staff_read_at`. Unikátní: (org, rodič, trenér) u `coach`, (org, rodič) u `support`.
+**Záložky podle protistrany (David 14. 12.: „u admina jako rodiče, trenéři, u rodičů podpora a trenéři, a u trenéra podpora
+a rodiče“):** admin **Rodiče | Trenéři**, rodič **Podpora | Trenéři**, trenér **Podpora | Rodiče**. U každé záložky je počet
+nepřečtených a chat se otevře na té, kde něco čeká.
+
+**Tabulky** (migrace `20261214150000_chat.sql` a `20261214235000_chat_coach_support.sql`, obě s `org_id`):
+- `chat_conversations` — `kind` `'coach'` (rodič + trenér), `'support'` (rodič + klub) nebo `'coach_support'` (trenér + klub).
+  Podpora je jedno vlákno na člověka, sdílené všemi adminy klubu. Jména obou stran, poslední zpráva (náhled 140 znaků),
+  počítadla `parent_unread` / `staff_unread` a `parent_read_at` / `staff_read_at`. Unikátní: (org, rodič, trenér) u `coach`,
+  (org, rodič) u `support`, (org, trenér) u `coach_support`.
+  **Past:** u `coach_support` je `parent_profile_id` NULL (jinde nikdy, hlídá to CHECK) a sloupce `parent_*` v ní patří
+  **trenérovi** (tomu, kdo klubu píše); `staff_*` jsou správci klubu. O straně rozhoduje druh konverzace, ne role.
 - `chat_messages` — `conversation_id`, odesílatel (`sender_profile_id`, `sender_role` parent/coach/admin, `sender_name`), `body` 1–4000 znaků.
-- **RLS: jen SELECT pro přihlášené.** Rodič své konverzace, schválený trenér ty, kde je `coach_profile_id`, admin vše
-  ve své organizaci (`organization_members.role = 'admin'`). Zprávy podle konverzace. Klient nic nezapisuje.
+- **RLS: jen SELECT pro přihlášené.** Rodič své konverzace, schválený trenér ty, kde je `coach_profile_id` (s rodiči
+  i s podporou), admin vše ve své organizaci (`organization_members.role = 'admin'`). Zprávy podle konverzace. Klient nic nezapisuje.
 - **Zápis jen přes server**: SQL funkce `teamvys_chat_post_message` (SECURITY DEFINER, spustit ji smí jen `service_role`)
   vloží zprávu a ve stejné transakci posune konverzaci a počítadla.
 - Realtime: v publikaci je jen `chat_conversations` (každá zpráva ji změní). Appka i admin na změnu zareagují
@@ -864,9 +871,9 @@ Rodič smí napsat **trenérovi svého dítěte** a **podpoře klubu** (admin). 
 
 | Endpoint | Co dělá |
 |---|---|
-| `GET /api/chat/unread` | `{ unread, conversations }` pro kuličku (rodič, trenér; admin = jen podpora) |
-| `GET /api/chat/overview` | konverzace + kontakty, kterým jde napsat. Admin: výchozí podpora, `?scope=oversight` = rodič ↔ trenér |
-| `POST /api/chat/conversations` | najde nebo založí vlákno: rodič `{kind:'coach', coachId}` / `{kind:'support'}`, trenér `{kind:'coach', parentProfileId}`, admin `{kind:'support', parentProfileId}` |
+| `GET /api/chat/unread` | `{ unread, conversations }` pro kuličku (rodič, trenér; admin = podpora rodičů i trenérů) |
+| `GET /api/chat/overview` | konverzace + kontakty, kterým jde napsat. Admin: `?scope=parents` (výchozí), `coaches`, `oversight` (rodič ↔ trenér, jen čtení) a `unreadByScope { parents, coaches }` pro obě záložky naráz |
+| `POST /api/chat/conversations` | najde nebo založí vlákno: rodič `{kind:'coach', coachId}` / `{kind:'support'}`, trenér `{kind:'coach', parentProfileId}` / `{kind:'coach_support'}`, admin `{kind:'support', parentProfileId}` / `{kind:'coach_support', coachId}` |
 | `GET /api/chat/conversations/:id` | zprávy (posledních 200) + karta „kdo píše“ + `canWrite`; otevření označí přečtené (`?peek=1` ne) |
 | `POST /api/chat/conversations/:id/read` | označí přečtené |
 | `POST /api/chat/conversations/:id/messages` | `{ body }` do 2000 znaků, limit 20 zpráv za minutu, push protistraně |
@@ -877,19 +884,22 @@ Rodič smí napsat **trenérovi svého dítěte** a **podpoře klubu** (admin). 
 - **Karta „kdo píše“** (`chatContext`, `chatChildSummaries`): děti, místa, „Zaplaceno / Nezaplaceno / Permanentka vyčerpaná“,
   „Zbývá X z Y vstupů“ nebo „Členství do …“ z `digital_passes` (workshopové vstupenky se nepočítají), telefon rodiče.
   Trenér vidí jen děti ze svých kroužků a nevidí e-mail. Admin vidí všechny děti rodiče, e-mail a posledních 5 nákupů.
+  U vlákna s trenérem vidí admin jeho fotku, telefon, e-mail a místa, kde trénuje.
 - **Dohled (rozhodnutí 14. 12.):** admin klubu konverzace rodič ↔ trenér **čte, ale nepíše do nich** (403). Rodič i trenér
-  to mají napsané přímo u vlákna („Konverzaci může číst i vedení klubu“). Chce-li admin rodiči napsat, otevře s ním podporu.
+  to mají napsané přímo u vlákna („Konverzaci může číst i vedení klubu“). Chce-li admin
+  některému z nich napsat, otevře s ním podporu (tlačítka „Napsat rodiči“ a „Napsat trenérovi“ přímo pod vláknem).
 - **Push** přes `sendExpoPushToProfiles`, text zprávy je rovnou v oznámení (přečte ho i člověk se starší appkou bez chatu).
   Oznámení **cinká** (`sound: 'default'`, Android kanál `default` s nejvyšší důležitostí, `lib/push.ts`) a nese
   `data: { type: 'chat', conversationId }`: klepnutí otevře rovnou tu konverzaci (`chat-launcher.tsx`,
   `useLastNotificationResponse`; funguje až v buildu, který chat obsahuje). Cinká jen tomu, kdo má oznámení povolená.
-  Podpora: push dostanou všichni admini klubu. E-mail se neposílá nikdy.
+  Podpora: push dostanou všichni admini klubu a v nadpisu mají „· rodič“ nebo „· trenér“. E-mail se neposílá nikdy.
 - Prázdné vlákno (založené, bez zprávy) se v seznamech neukazuje.
 
 **Appka** (`vys-aplikace`): `lib/chat-api.ts`, `hooks/use-chat.ts` (jeden Realtime kanál, obnova při návratu do popředí,
-pojistka 60 s), `components/chat/chat-screen.tsx` (jedna obrazovka pro obě role, aktivní vlákno drží parametr
-`?konverzace=`), `components/chat/chat-launcher.tsx` (rodič: tlačítko vedle zvonečku, trenér: v hlavičce; kulička
-s počtem nepřečtených). Obrazovky `app/(parent)/chat.tsx` a `app/(coach)/coach-chat.tsx`.
+pojistka 60 s), `components/chat/chat-screen.tsx` (jedna obrazovka pro obě role, záložku drží parametr `?zalozka=podpora|lide`
+a otevřené vlákno `?konverzace=`; záložky jsou `components/animated/segmented.tsx` s počtem v poli `badge`; systémové Zpět
+na Androidu zavře vlákno, ne celé Zprávy), `components/chat/chat-launcher.tsx` (rodič: tlačítko vedle zvonečku, trenér:
+v hlavičce; kulička s počtem nepřečtených). Obrazovky `app/(parent)/chat.tsx` a `app/(coach)/coach-chat.tsx`.
 **Past:** `/zpravy` už patří koordinátorovi (hromadné zprávy kraji). Dvě obrazovky se stejným jménem v různých skupinách
 mají stejnou adresu a po obnovení stránky vyhraje jedna z nich, proto má chat vlastní jména.
 
@@ -902,19 +912,25 @@ klepnutí na hlavičku rozbalí podrobnosti, telefon je tlačítko vpravo. Náhl
 `data:` URL a do seznamu nesmí; klient cestu doplní o adresu API (`chatPhotoUrl`, v adminu `adminChatPhotoUrl`). Rodiče
 fotky nemají, mají iniciály. Název klubu u „Podpora“ vidí jen rodič s dětmi ve více klubech.
 
-**Admin** (`aplikacevys.cz`): `src/components/admin/admin-chat.tsx` — záložky Podpora a Trenéři a rodiče, vlevo seznam
-s dětmi a platbou, vpravo vlákno s kartou „kdo píše“, „Napsat rodiči“ (admin může začít první), kulička v menu
-(`useAdminChatUnread` → `pendingFor('chat')`). Vypnutý modul sekci schová (`hiddenSectionsFor`).
+**Admin** (`aplikacevys.cz`): `src/components/admin/admin-chat.tsx` — záložky Rodiče a Trenéři, vlevo seznam, vpravo vlákno
+s kartou „kdo píše“, „Napsat rodiči“ / „Napsat trenérovi“ (admin může začít první), kulička v menu
+(`useAdminChatUnread` → `pendingFor('chat')`). Dohled je v záložce Trenéři dole pod rozbalovacím řádkem „Zprávy trenérů
+s rodiči“. Vypnutý modul sekci schová (`hiddenSectionsFor`).
 
 **Ukázka:** appka `lib/demo/demo-chat.ts`, admin `src/lib/demo/demo-chat.ts`. Hotové konverzace a po odeslání zprávy
 automatická odpověď, která sama říká, že je ukázková. Data ukázky appky a adminu nejsou propojená.
 
 **Ověřeno 14. 12. na produkci** dočasným klubem a pěti účty (pak smazáno): rodič → trenér → odpověď, rodič → podpora →
 odpověď, nepřečtené, karta „kdo píše“, cizí rodič a cizí trenér dostanou 404 na čtení i zápis a přes PostgREST 0 řádků,
-přímý INSERT klientem odmítnut, Realtime dorazí jen účastníkům konverzace.
+přímý INSERT klientem odmítnut, Realtime dorazí jen účastníkům konverzace. Trenér ↔ podpora (večer 14. 12.) je ověřená
+lokálním testem serveru proti náhradní databázi, právy zkoušenými v transakci na produkci (vrácená) a přes ukázkové účty.
 
-**Co chybí / na příště:** v nativní appce (App Store, Google Play) budou obrazovky chatu až od dalšího buildu, do té doby
-chodí jen push s textem zprávy; přílohy a fotky chat neumí; koordinátor v chatu není; staré zprávy se samy nemažou
+**Verze v telefonech:** chat je v nativní appce od **1.0.14** (iOS 59, Android 53, commit `c923c494`), ale ještě **bez
+záložek**, build vznikl před nimi; ty přijdou s dalším buildem. Trenér v 1.0.14 vidí podporu v seznamu jako „Podpora · klub“
+a poprvé jí napíše přes „Napsat rodiči“, kde je první (ověřeno 15. 12.: obrazovky z 1.0.14 s daty nového serveru). Odpovědi
+serveru proto neměnit tak, aby jim 1.0.14 nerozuměla. Kdo má starší verzi, dostává push s textem zprávy a odpoví na webu appky.
+
+**Co chybí / na příště:** přílohy a fotky chat neumí; koordinátor v chatu není; staré zprávy se samy nemažou
 (dobu uchování a zmínku v podmínkách a GDPR řeší chat Úřední).
 
 ## Videonávody k adminu (od 14. 12. 2026)
