@@ -366,6 +366,7 @@ Multi-tenancy je kompletně postavená a otestovaná, ale zatím ji nikdo zvenč
 | `document-templates` | ✅ | šablony |
 | `org-assets` | ✅ | loga organizací |
 | `product-videos` | ✅ | videa u produktů |
+| `admin-navody` | ✅ | videonávody k sekcím adminu (jen vymyšlená data z ukázkového adminu) |
 
 ### Důležité RPC
 
@@ -817,3 +818,22 @@ karty, IČO nepovinné → `POST /api/orgs/register` s `inviteCode` založí klu
 `stripe_customer_id` (bez schvalování) přes `provisionOrganization` a pošle uvítací e-mail s prvními kroky.
 Klub zdarma = `active` + prázdné `stripe_customer_id`; do příjmu v přehledu organizací se nepočítá.
 
+## Videonávody k adminu (od 14. 12. 2026)
+
+V hlavičce každé sekce adminu, která má video, je nenápadné tlačítko **„Jak to funguje"**. Otevře okno s krátkým
+mluveným videem s titulky: k čemu sekce je a jak se s ní pracuje. Video se **nikdy nespouští samo**, ani po
+otevření okna (pustí ho až klik na přehrávač), a dokud ho nikdo nepustí, nic se nestahuje (`preload="none"`).
+Funguje i v ukázkovém adminu.
+
+- Tlačítko a okno: `aplikacevys.cz/src/components/admin/guide-video.tsx` (`GuideVideoButton` v `AdminHeader`).
+- Seznam videí podle sekcí: `aplikacevys.cz/src/lib/guide-videos.ts` (`GUIDE_VIDEOS`). Sekce bez záznamu tlačítko
+  nemá. Sekce smí mít víc videí (Nastavení: platby, e-maily, moduly) – v okně se přepínají.
+- Soubory: Supabase Storage, veřejný bucket `admin-navody`, `<klíč>-v<verze>.mp4` + `.jpg` (náhled). Verze je
+  v názvu, mezipaměť na rok. **Ne** v `public/` adminu: šlo by to přes Vercel a do jeho limitů přenosu.
+- Výroba: `aplikacevys.cz/scripts/admin-navody/` (postup v `README.md` tamtéž). Hlas z Higgsfieldu (Harrison,
+  ElevenLabs v4) → zarovnání po slovech (`hlas.py`, faster-whisper) → natočení ukázkového adminu podle hlasu
+  (`natoc.mjs`, Chrome bez okna) → složení s kamerou, kurzorem a titulky (`sloz.mjs`) → nahrání (`nahraj.mjs`).
+  Pracovní soubory jsou mimo repo v `~/Downloads/VYS-admin-navody/`.
+- **Past:** natáčí se jen nad ukázkovým adminem (cookie `vys_admin_ukazka=1`). Videa vidí i cizí kluby, skutečné
+  děti, rodiče ani čísla Team VYS v nich být nesmí. Když se sekce změní, video je potřeba přetočit (scénář má
+  kroky navázané na názvy tlačítek).
