@@ -74,39 +74,45 @@ app.use(cors({
 app.post('/api/stripe/webhook', express.raw({ type: 'application/json' }), asyncRoute(async (request, response) => {
   requireServices();
 
-  const orgId = optionalString(request.query.org_id) || null;
-  const isOrgWebhook = orgId && orgId !== VYS_ORG_ID;
-
+  // ?connect=1 = události z připojených Stripe účtů klubů (Connect, přímé platby).
+  const isConnectWebhook = optionalString(request.query.connect) === '1';
   const signature = request.headers['stripe-signature'];
   let event;
-  let webhookClient;
+  let webhookClient = stripe;
+  let connectOrgId = null;
 
-  if (isOrgWebhook) {
-    // External org webhook — look up org's own Stripe key + webhook secret.
-    const { data: org, error: orgError } = await supabase
-      .from('organizations')
-      .select('stripe_secret_key,stripe_webhook_secret')
-      .eq('id', orgId)
-      .maybeSingle();
-    if (orgError || !org) throw new Error(`Org ${orgId} not found for webhook routing.`);
-
-    webhookClient = org.stripe_secret_key ? new Stripe(org.stripe_secret_key) : null;
-    const orgWebhookSecret = org.stripe_webhook_secret;
-
-    if (!orgWebhookSecret) {
-      // No secret configured — accept unsigned in dev, reject in prod.
-      if (isProduction) throw new Error(`Missing stripe_webhook_secret for org ${orgId}. Refusing unsigned webhook.`);
-      event = JSON.parse(request.body.toString('utf8'));
-    } else {
-      if (!signature) throw new Error('Missing Stripe webhook signature.');
-      // Use platform Stripe's webhooks helper to verify (crypto only, no API call).
-      if (!webhookClient) throw new Error(`Missing stripe_secret_key for org ${orgId}.`);
-      event = webhookClient.webhooks.constructEvent(request.body, signature, orgWebhookSecret);
+  if (isConnectWebhook) {
+    requireStripe();
+    const connectSecret = await connectWebhookSecret();
+    if (!connectSecret) throw new Error('Missing Stripe Connect webhook secret. Refusing unsigned webhook.');
+    if (!signature) throw new Error('Missing Stripe webhook signature.');
+    event = stripe.webhooks.constructEvent(request.body, signature, connectSecret);
+    // Produkční adresa dostává i testovací události připojených účtů — s ostrým klíčem je přeskočíme.
+    if (!event.account || (stripeLiveMode && event.livemode === false)) {
+      response.json({ received: true, ignored: true });
+      return;
+    }
+    if (event.type === 'account.updated') {
+      await syncOrgConnectAccount(event.data.object);
+      response.json({ received: true });
+      return;
+    }
+    const connectOrg = await orgByConnectAccountId(event.account);
+    if (!connectOrg) {
+      response.json({ received: true, ignored: true });
+      return;
+    }
+    connectOrgId = connectOrg.id;
+    webhookClient = stripeForAccount(event.account);
+    // Klub má plný Stripe a může přes něj prodávat i jinde — bereme jen platby, které založil náš server.
+    const eventMetadata = event.data.object?.metadata || {};
+    if (event.type.startsWith('payment_intent.') && !eventMetadata.product_id && eventMetadata.nfc_fee !== '1') {
+      response.json({ received: true, ignored: true });
+      return;
     }
   } else {
     // VYS platform webhook.
     requireStripe();
-    webhookClient = stripe;
     if (!stripeWebhookSecret) {
       if (isProduction) throw new Error('Missing STRIPE_WEBHOOK_SECRET on the backend. Refusing unsigned Stripe webhook.');
       event = JSON.parse(request.body.toString('utf8'));
@@ -117,7 +123,7 @@ app.post('/api/stripe/webhook', express.raw({ type: 'application/json' }), async
   }
 
   if (event.type === 'payment_intent.succeeded') {
-    await finalizePaymentIntent(event.data.object);
+    await finalizePaymentIntent(event.data.object, { sourceOrgId: connectOrgId });
   }
 
   if (event.type === 'payment_intent.payment_failed' || event.type === 'payment_intent.canceled') {
@@ -131,18 +137,18 @@ app.post('/api/stripe/webhook', express.raw({ type: 'application/json' }), async
   // Členství s automatickou obnovou — platí pro VYS i cizí organizace.
   let membershipHandled = false;
   if (event.type === 'checkout.session.completed' && event.data.object.mode === 'subscription' && event.data.object.metadata?.membership_subscription === '1') {
-    await handleMembershipCheckoutCompleted(event.data.object, webhookClient);
+    await handleMembershipCheckoutCompleted(event.data.object, webhookClient, connectOrgId);
     membershipHandled = true;
   }
   if (event.type === 'invoice.paid' && webhookClient) {
-    membershipHandled = await handleMembershipInvoicePaid(event.data.object, webhookClient);
+    membershipHandled = await handleMembershipInvoicePaid(event.data.object, webhookClient, connectOrgId);
   }
   if (event.type === 'customer.subscription.updated' || event.type === 'customer.subscription.deleted') {
     membershipHandled = await handleMembershipSubscriptionUpdated(event.data.object, event.type === 'customer.subscription.deleted');
   }
 
   // Org subscription lifecycle — only relevant for VYS platform webhook.
-  if (!isOrgWebhook && !membershipHandled) {
+  if (!isConnectWebhook && !membershipHandled) {
     if (event.type === 'checkout.session.completed' && event.data.object.mode === 'subscription'
       && event.data.object.metadata?.org_registration === 'true') {
       if (ORG_SELF_REGISTRATION_ENABLED) {
@@ -249,51 +255,166 @@ function requireStripe() {
   if (!stripe) throw new Error('Missing STRIPE_SECRET_KEY on the backend.');
 }
 
-// Return a Stripe client for the given org.
-// VYS (platform org) → global Stripe client from env vars.
-// External orgs → Stripe client using the org's own stripe_secret_key stored in
-// the organizations table. Returns null when no key is configured (caller must
-// check and throw a user-facing error).
-const orgStripeCache = new Map(); // orgId -> { client, expiresAt }
-const ORG_STRIPE_CACHE_TTL_MS = 5 * 60 * 1000;
+// Stripe klient pro organizaci.
+// Team VYS → platformní Stripe (klíč z prostředí).
+// Cizí klub → jeho připojený Stripe účet (Connect, plný Stripe dashboard). Voláme
+// ho platformním klíčem s hlavičkou Stripe-Account, takže jde o přímou platbu:
+// obchodníkem je klub, peníze i poplatky Stripu jdou jemu a u nás neleží žádný jeho klíč.
+const stripeLiveMode = Boolean(stripeSecretKey) && !/^(sk|rk)_test_/.test(stripeSecretKey);
+const connectClients = new Map(); // acct_… → Stripe klient
+function stripeForAccount(accountId) {
+  if (!stripeSecretKey || !accountId) return null;
+  let client = connectClients.get(accountId);
+  if (!client) {
+    client = new Stripe(stripeSecretKey, { stripeAccount: accountId });
+    connectClients.set(accountId, client);
+  }
+  return client;
+}
+
+const orgConnectCache = new Map(); // orgId → { row, expiresAt }
+const ORG_CONNECT_CACHE_TTL_MS = 60 * 1000;
+const ORG_CONNECT_COLUMNS = 'id,name,contact_email,stripe_connect_account_id,stripe_connect_charges_enabled';
+
+async function orgConnectRow(orgId, { fresh = false } = {}) {
+  const cached = orgConnectCache.get(orgId);
+  if (!fresh && cached && cached.expiresAt > Date.now()) return cached.row;
+  const { data, error } = await supabase.from('organizations').select(ORG_CONNECT_COLUMNS).eq('id', orgId).maybeSingle();
+  if (error) throw error;
+  orgConnectCache.set(orgId, { row: data || null, expiresAt: Date.now() + ORG_CONNECT_CACHE_TTL_MS });
+  return data || null;
+}
+
+async function orgByConnectAccountId(accountId) {
+  if (!accountId) return null;
+  const { data, error } = await supabase.from('organizations').select(ORG_CONNECT_COLUMNS).eq('stripe_connect_account_id', accountId).maybeSingle();
+  if (error) throw error;
+  return data || null;
+}
+
+// Stripe hlásí změnu připojeného účtu (dokončený onboarding, ověření, omezení).
+async function syncOrgConnectAccount(account) {
+  const org = await orgByConnectAccountId(account?.id);
+  if (!org) return null;
+  const chargesEnabled = account.charges_enabled === true;
+  if (chargesEnabled !== org.stripe_connect_charges_enabled) {
+    const { error } = await supabase.from('organizations').update({ stripe_connect_charges_enabled: chargesEnabled }).eq('id', org.id);
+    if (error) throw error;
+  }
+  orgConnectCache.delete(org.id);
+  return { ...org, stripe_connect_charges_enabled: chargesEnabled };
+}
 
 async function getOrgStripe(orgId) {
   if (!orgId || orgId === VYS_ORG_ID) return stripe;
-  const now = Date.now();
-  const cached = orgStripeCache.get(orgId);
-  if (cached && cached.expiresAt > now) return cached.client;
-
-  const { data: org, error } = await supabase
-    .from('organizations')
-    .select('stripe_secret_key')
-    .eq('id', orgId)
-    .maybeSingle();
-  if (error) throw error;
-
-  const client = org?.stripe_secret_key ? new Stripe(org.stripe_secret_key) : null;
-  orgStripeCache.set(orgId, { client, expiresAt: now + ORG_STRIPE_CACHE_TTL_MS });
-  return client;
+  const org = await orgConnectRow(orgId);
+  return stripeForAccount(org?.stripe_connect_account_id);
 }
 
 // Like getOrgStripe but throws a user-facing 409 when not configured.
 async function requireOrgStripe(orgId, orgName) {
   const client = await getOrgStripe(orgId);
   if (!client) {
-    const label = orgName ? `Organizace ${orgName}` : 'Organizace';
-    throw httpError(`${label} zatím nemá nakonfigurovaný vlastní Stripe účet pro příjem plateb. Požádejte správce organizace o nastavení Stripe v admin panelu.`, 409);
+    const label = orgName ? `Klub ${orgName}` : 'Klub';
+    throw httpError(`${label} zatím nemá zapnuté platby kartou. Správce klubu je zapne v administraci v části Platby od rodičů.`, 409);
   }
   return client;
 }
 
-async function getOrgWebhookSecret(orgId) {
-  if (!orgId || orgId === VYS_ORG_ID) return stripeWebhookSecret;
-  const { data: org, error } = await supabase
-    .from('organizations')
-    .select('stripe_webhook_secret')
-    .eq('id', orgId)
-    .maybeSingle();
+// Výplaty trenérům jdou ze zůstatku platformního Stripu. Připojený účet klubu
+// dalším lidem peníze posílat neumí, proto je to zatím jen pro Team VYS.
+async function requirePayoutStripe(orgId) {
+  if (!orgId || orgId === VYS_ORG_ID) {
+    requireStripe();
+    return stripe;
+  }
+  throw httpError('Výplaty trenérům přes Stripe zatím umíme jen pro Team VYS. Pro další kluby je připravujeme.', 409);
+}
+
+// Tajemství webhooku pro připojené účty. Server si webhook ve Stripu založí sám
+// při prvním propojení klubu a tajemství uloží do tabulky, kam klient nevidí.
+let connectWebhookSecretCache = null; // { value, at }
+async function connectWebhookSecret() {
+  const fromEnv = envValue('STRIPE_CONNECT_WEBHOOK_SECRET');
+  if (fromEnv) return fromEnv;
+  if (connectWebhookSecretCache && Date.now() - connectWebhookSecretCache.at < 5 * 60 * 1000) return connectWebhookSecretCache.value;
+  const { data, error } = await supabase.from('platform_secrets').select('value').eq('key', 'stripe_connect_webhook').maybeSingle();
   if (error) throw error;
-  return org?.stripe_webhook_secret || null;
+  const value = optionalString(data?.value?.secret) || null;
+  if (value) connectWebhookSecretCache = { value, at: Date.now() };
+  return value;
+}
+
+const CONNECT_WEBHOOK_EVENTS = [
+  'account.updated',
+  'payment_intent.succeeded',
+  'payment_intent.payment_failed',
+  'payment_intent.canceled',
+  'charge.refunded',
+  'checkout.session.completed',
+  'invoice.paid',
+  'customer.subscription.updated',
+  'customer.subscription.deleted',
+];
+
+// Text chyby ze Stripu bez tajných hodnot (Stripe v hlášce vypisuje začátek klíče).
+function stripeProblemText(error) {
+  return String(error?.message || error || 'neznámá chyba').replace(/\b(rk|sk|pk|whsec)_(live|test)_[A-Za-z0-9*.…]+/g, '$1_$2_…');
+}
+
+// Super admin dostane e-mail, když platformnímu klíči chybí oprávnění. Nejvýš
+// jednou za 12 hodin, ať se schránka nezaplní při každém pokusu o platbu.
+async function notifyPlatformStripeProblem(error, where) {
+  try {
+    const { data: last } = await supabase.from('platform_secrets').select('value').eq('key', 'stripe_problem_notice').maybeSingle();
+    if (last?.value?.at && Date.now() - new Date(last.value.at).getTime() < 12 * 60 * 60 * 1000) return;
+    await supabase.from('platform_secrets').upsert({ key: 'stripe_problem_notice', value: { at: new Date().toISOString(), where } }, { onConflict: 'key' });
+
+    const emailer = paymentEmailer();
+    const recipients = emailer ? await superAdminEmails() : [];
+    if (!emailer || recipients.length === 0) return;
+    await emailer.sendMail({
+      from: smtpFrom,
+      to: recipients.join(', '),
+      subject: 'Stripe: serveru chybí oprávnění pro platby klubů',
+      text: [
+        'Server narazil na chybějící oprávnění Stripe klíče.',
+        '',
+        `Kde: ${where}`,
+        `Co řekl Stripe: ${stripeProblemText(error)}`,
+        '',
+        'Oprava: Stripe → Developers → API keys → klíč, který používá server → přidat oprávnění, které Stripe jmenuje výš.',
+        'U plateb klubů jde o sloupec „Connect“ (akce na připojených účtech).',
+        '',
+        'Dokud to nebude opravené, platby kartou u klubů mimo Team VYS neprojdou. Team VYS se to netýká.',
+      ].join('\n'),
+    });
+  } catch (notifyError) {
+    console.error('Stripe problem notice failed:', notifyError?.message || notifyError);
+  }
+}
+
+async function ensureConnectWebhook() {
+  if (!stripe) return { ready: false, reason: 'Na serveru chybí Stripe klíč.' };
+  if (await connectWebhookSecret()) return { ready: true };
+  const url = `${serverPublicUrl}/api/stripe/webhook?connect=1`;
+  const endpoint = await stripe.webhookEndpoints.create({
+    url,
+    connect: true,
+    description: 'Platby klubů (Connect) — založil server',
+    enabled_events: CONNECT_WEBHOOK_EVENTS,
+  });
+  const { error } = await supabase
+    .from('platform_secrets')
+    .upsert({ key: 'stripe_connect_webhook', value: { id: endpoint.id, secret: endpoint.secret, url } }, { onConflict: 'key', ignoreDuplicates: true });
+  if (error) throw error;
+  // Dva souběžné požadavky: platí první uložený, druhý webhook hned zrušíme.
+  const { data: stored } = await supabase.from('platform_secrets').select('value').eq('key', 'stripe_connect_webhook').maybeSingle();
+  if (stored?.value?.id && stored.value.id !== endpoint.id) {
+    await stripe.webhookEndpoints.del(endpoint.id).catch(() => {});
+  }
+  connectWebhookSecretCache = null;
+  return { ready: true, created: true };
 }
 
 function requiredString(value, label) {
@@ -688,58 +809,75 @@ async function getProduct(productId) {
   return data;
 }
 
-// Resolve the Stripe client to use for a product's payments.
-// Products of the VYS org → platform Stripe (env var key).
-// Products of an external org → org's own Stripe (stripe_secret_key in organizations).
-// Throws 409 when an external org has no Stripe configured.
+// Stripe, přes který se platí daný produkt.
+// Team VYS → platformní Stripe. Cizí klub → jeho připojený účet (přímá platba).
+// Hlásí 409, dokud klub nemá u Stripu zapnuté platby kartou.
 async function getProductOrgStripe(product) {
   const orgId = product.org_id || VYS_ORG_ID;
-  if (orgId === VYS_ORG_ID) return { orgStripe: stripe, orgId };
+  if (orgId === VYS_ORG_ID) return { orgStripe: stripe, orgId, orgName: 'Team VYS', stripeAccount: null };
 
-  const { data: org, error } = await supabase
-    .from('organizations')
-    .select('id,name,stripe_secret_key')
-    .eq('id', orgId)
-    .maybeSingle();
-  if (error) throw error;
+  let org = await orgConnectRow(orgId, { fresh: true });
   if (!org) throw httpError('Organizace produktu nebyla nalezena.', 404);
 
-  const orgStripe = org.stripe_secret_key ? new Stripe(org.stripe_secret_key) : null;
-  if (!orgStripe) {
-    throw httpError(`Organizace ${org.name} zatím nemá nakonfigurovaný vlastní Stripe účet pro příjem plateb. Požádejte správce organizace o nastavení Stripe v admin panelu.`, 409);
-  }
-  return { orgStripe, orgId };
-}
-
-// Legacy helper kept for backward compatibility (unused in new flow).
-async function connectDestinationForProduct(product) {
-  const orgId = product.org_id || VYS_ORG_ID;
-  if (orgId === VYS_ORG_ID) return null;
-
-  const { data: org, error } = await supabase
-    .from('organizations')
-    .select('id,name,stripe_connect_account_id,stripe_connect_charges_enabled')
-    .eq('id', orgId)
-    .maybeSingle();
-  if (error) throw error;
-  if (!org) throw httpError('Organizace produktu nebyla nalezena.', 404);
-
+  // Onboarding mohl doběhnout před chvílí a webhook ještě nedorazil — zeptáme se Stripu.
   if (org.stripe_connect_account_id && !org.stripe_connect_charges_enabled && stripe) {
     try {
       const account = await stripe.accounts.retrieve(org.stripe_connect_account_id);
-      if (account.charges_enabled === true) {
-        org.stripe_connect_charges_enabled = true;
-        await supabase.from('organizations').update({ stripe_connect_charges_enabled: true }).eq('id', org.id);
-      }
+      org = (await syncOrgConnectAccount(account)) || org;
     } catch (accountError) {
       console.warn(`Stripe Connect account check failed for org ${org.id}: ${accountError.message}`);
     }
   }
 
-  if (!org.stripe_connect_account_id || !org.stripe_connect_charges_enabled) {
-    throw httpError(`Organizace ${org.name} zatím nemá propojený Stripe účet pro příjem plateb. Požádejte správce organizace o dokončení Stripe onboardingu.`, 409);
+  const orgStripe = org.stripe_connect_charges_enabled ? stripeForAccount(org.stripe_connect_account_id) : null;
+  if (!orgStripe) {
+    throw httpError(`Klub ${org.name} zatím nemá zapnuté platby kartou. Dej prosím vědět správci klubu.`, 409);
   }
-  return org.stripe_connect_account_id;
+  return { orgStripe, orgId, orgName: org.name, stripeAccount: org.stripe_connect_account_id };
+}
+
+// Platba z připojeného účtu klubu smí zapsat jen nákup produktu téhož klubu.
+// Klub má plný Stripe dashboard a metadata platby si v něm může napsat sám.
+async function assertConnectPaymentOrg(sourceOrgId, { productId, participantId } = {}) {
+  if (!sourceOrgId || sourceOrgId === VYS_ORG_ID) return;
+  if (productId) {
+    const product = await getProduct(productId);
+    if ((product.org_id || VYS_ORG_ID) === sourceOrgId) return;
+  } else if (participantId) {
+    const { data, error } = await supabase.from('participants').select('org_id').eq('id', participantId).maybeSingle();
+    if (error) throw error;
+    if (data && (data.org_id || VYS_ORG_ID) === sourceOrgId) return;
+  }
+  throw httpError('Platba nepatří k produktu tohoto klubu.', 403);
+}
+
+// Kde platba leží: u Team VYS, nebo na připojeném Stripe účtu klubu. Nové verze
+// appky posílají productId; u starších zkusíme Team VYS a pak kluby, kam člověk patří.
+async function retrieveFromOwningStripe(actor, productId, retrieve) {
+  const orgIds = [];
+  if (productId) {
+    const product = await getProduct(productId);
+    orgIds.push(product.org_id || VYS_ORG_ID);
+  } else {
+    orgIds.push(VYS_ORG_ID);
+    const [{ data: profileRow }, { data: memberRows }] = await Promise.all([
+      supabase.from('app_profiles').select('org_id').eq('id', actor.id).maybeSingle(),
+      supabase.from('organization_members').select('org_id').eq('profile_id', actor.id),
+    ]);
+    for (const orgId of [profileRow?.org_id, ...(memberRows || []).map((row) => row.org_id)]) {
+      if (orgId && !orgIds.includes(orgId)) orgIds.push(orgId);
+    }
+  }
+  for (const orgId of orgIds) {
+    const client = await getOrgStripe(orgId);
+    if (!client) continue;
+    try {
+      return { object: await retrieve(client), orgId };
+    } catch (retrieveError) {
+      if (retrieveError?.code !== 'resource_missing') throw retrieveError;
+    }
+  }
+  throw httpError('Platbu se nepodařilo dohledat. Zkus prosím obnovit stránku.', 404);
 }
 
 function toClientPurchase(row) {
@@ -885,17 +1023,41 @@ const NEUTRAL_EMAIL_BRAND = Object.freeze({ isVys: false, name: 'Váš klub', sh
 const emailBrandCache = new Map(); // orgId → { brand, at }
 const EMAIL_BRAND_TTL_MS = 5 * 60 * 1000;
 
+// Co si klub nastaví v adminu (Nastavení → E-maily): jméno odesílatele, adresa
+// pro odpovědi a podpis. Prázdné = název klubu a jeho kontaktní e-mail.
+function cleanEmailSenderName(value) {
+  return String(value || '').replace(/[<>"\r\n]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 60);
+}
+
+function parseOrgEmailSettings(raw) {
+  const source = raw && typeof raw === 'object' ? raw : {};
+  const replyTo = normalizedEmail(source.replyTo);
+  return {
+    senderName: cleanEmailSenderName(source.senderName),
+    replyTo: replyTo && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(replyTo) ? replyTo : '',
+    signature: String(source.signature || '').replace(/\r/g, '').trim().slice(0, 400),
+  };
+}
+
 async function emailBrandForOrg(orgId) {
   const id = orgId ? String(orgId) : VYS_ORG_ID;
   if (id === VYS_ORG_ID) return VYS_EMAIL_BRAND;
   const cached = emailBrandCache.get(id);
   if (cached && Date.now() - cached.at < EMAIL_BRAND_TTL_MS) return cached.brand;
   try {
-    const { data, error } = await supabase.from('organizations').select('name,contact_email').eq('id', id).maybeSingle();
+    const { data, error } = await supabase.from('organizations').select('name,contact_email,email_settings').eq('id', id).maybeSingle();
     if (error) throw error;
-    const name = optionalString(data?.name);
-    if (!name) return NEUTRAL_EMAIL_BRAND;
-    const brand = Object.freeze({ isVys: false, name, shortName: name, contactEmail: normalizedEmail(data?.contact_email) });
+    const orgName = optionalString(data?.name);
+    if (!orgName) return NEUTRAL_EMAIL_BRAND;
+    const settings = parseOrgEmailSettings(data?.email_settings);
+    const name = settings.senderName || orgName;
+    const brand = Object.freeze({
+      isVys: false,
+      name,
+      shortName: name,
+      contactEmail: settings.replyTo || normalizedEmail(data?.contact_email),
+      signature: settings.signature,
+    });
     emailBrandCache.set(id, { brand, at: Date.now() });
     return brand;
   } catch (brandError) {
@@ -936,7 +1098,7 @@ function brandEmailHtml({ heading, intro, rows = [], extraHtml = '', outro = 'D�
       <p style="margin:0 0 16px;font-size:15px;line-height:1.6;color:#3F3A52">${intro}</p>
       ${rowsHtml ? `<table style="border-collapse:collapse;font-size:14px;margin:4px 0 16px;width:100%">${rowsHtml}</table>` : ''}
       ${extraHtml}
-      <p style="margin:16px 0 0;font-size:15px;line-height:1.6;color:#3F3A52">${outro}<br/><b>${brandName}</b></p>
+      <p style="margin:16px 0 0;font-size:15px;line-height:1.6;color:#3F3A52">${outro}<br/><b>${brandName}</b>${brand.signature ? `<br/><span style="font-size:14px;color:#6B6680">${escapeHtml(brand.signature).replace(/\n/g, '<br/>')}</span>` : ''}</p>
     </div>
     <p style="text-align:center;color:#8B86A0;font-size:12px;line-height:1.6;margin:16px 0 0">${footerHtml}</p>
   </div></body></html>`;
@@ -1322,6 +1484,8 @@ async function safelySendMetaPurchaseEvent(purchase, receiptEmail) {
   try {
     const token = process.env.META_CAPI_ACCESS_TOKEN;
     if (!token || !purchase?.stripe_payment_intent_id) return;
+    // Pixel patří Team VYS — nákupy rodičů jiných klubů do něj neposíláme.
+    if (purchase.org_id && purchase.org_id !== VYS_ORG_ID) return;
     const userData = {};
     const email = String(receiptEmail || '').trim().toLowerCase();
     if (email) userData.em = [crypto.createHash('sha256').update(email).digest('hex')];
@@ -1352,12 +1516,20 @@ async function safelySendMetaPurchaseEvent(purchase, receiptEmail) {
   }
 }
 
-async function finalizePaymentIntent(paymentIntent) {
+async function finalizePaymentIntent(paymentIntent, { sourceOrgId = null } = {}) {
   requireServices();
 
   if (paymentIntent.status !== 'succeeded') throw new Error('Stripe payment is not paid yet.');
 
-  const metadata = paymentIntent.metadata || {};
+  const metadata = { ...(paymentIntent.metadata || {}) };
+  // Platba z připojeného účtu klubu: organizaci bereme z účtu, ne z metadat,
+  // a nákup musí patřit k produktu (dítěti) téhož klubu.
+  if (sourceOrgId && sourceOrgId !== VYS_ORG_ID) {
+    if (metadata.gift_voucher_purchase === '1' || metadata.sms_credit === '1') throw httpError('Tahle platba nepatří klubu.', 403);
+    await assertConnectPaymentOrg(sourceOrgId, metadata.nfc_fee === '1' ? { participantId: metadata.participant_id } : { productId: metadata.product_id });
+    metadata.org_id = sourceOrgId;
+    paymentIntent = { ...paymentIntent, metadata };
+  }
   // NFC card fee has a synthetic product — it must never hit the generic
   // side-effects path (getProduct would throw on 'nfc-card-fee').
   if (metadata.nfc_fee === '1') return finalizeNfcFeePayment(paymentIntent);
@@ -4594,9 +4766,10 @@ app.post('/api/payments/membership-subscriptions/:id/cancel', asyncRoute(async (
 }));
 
 // Webhook: založení předplatného (checkout dokončen).
-async function handleMembershipCheckoutCompleted(session, stripeClient) {
+async function handleMembershipCheckoutCompleted(session, stripeClient, sourceOrgId = null) {
   const metadata = session.metadata || {};
   if (metadata.membership_subscription !== '1' || !session.subscription) return;
+  await assertConnectPaymentOrg(sourceOrgId, { productId: metadata.product_id });
   const subscriptionId = typeof session.subscription === 'string' ? session.subscription : session.subscription.id;
   let periodEnd = null;
   try {
@@ -4607,7 +4780,7 @@ async function handleMembershipCheckoutCompleted(session, stripeClient) {
   }
   const { error } = await supabase.from('membership_subscriptions').upsert({
     id: subscriptionId,
-    org_id: metadata.org_id || VYS_ORG_ID,
+    org_id: sourceOrgId || metadata.org_id || VYS_ORG_ID,
     product_id: metadata.product_id,
     participant_id: metadata.participant_id,
     participant_name: metadata.participant_name,
@@ -4621,7 +4794,7 @@ async function handleMembershipCheckoutCompleted(session, stripeClient) {
 }
 
 // Webhook: zaplacená faktura předplatného → nákup + prodloužení členské permanentky.
-async function handleMembershipInvoicePaid(invoice, stripeClient) {
+async function handleMembershipInvoicePaid(invoice, stripeClient, sourceOrgId = null) {
   const subscriptionId = typeof invoice.subscription === 'string' ? invoice.subscription : invoice.subscription?.id || invoice.parent?.subscription_details?.subscription || null;
   if (!subscriptionId) return false;
   let sub;
@@ -4634,6 +4807,8 @@ async function handleMembershipInvoicePaid(invoice, stripeClient) {
   if (metadata.membership_subscription !== '1') return false;
 
   const product = await getProduct(metadata.product_id);
+  // Z připojeného účtu klubu smí přijít jen členství téhož klubu.
+  if (sourceOrgId && sourceOrgId !== VYS_ORG_ID && (product.org_id || VYS_ORG_ID) !== sourceOrgId) return false;
   const line = invoice.lines?.data?.[0];
   const periodEnd = isoDayFromUnix(line?.period?.end || sub.current_period_end);
   const amount = Math.round(Number(invoice.amount_paid || 0) / 100);
@@ -4980,7 +5155,8 @@ app.post('/api/payments/checkout', asyncRoute(async (request, response) => {
   if (discountCode && !discount) throw new Error('Slevový kód nejde použít pro tento produkt.');
 
   const codeDiscountAmount = discount ? Math.round((originalAmount * discount.percent) / 100) : 0;
-  const siblingDiscount = await siblingDiscountForPurchase(parentProfileId, participantId, product.type);
+  // Sourozenecká sleva je pravidlo Team VYS, jiným klubům ji sami nedáváme.
+  const siblingDiscount = (product.org_id || VYS_ORG_ID) === VYS_ORG_ID ? await siblingDiscountForPurchase(parentProfileId, participantId, product.type) : 0;
   const discountAmount = codeDiscountAmount + siblingDiscount;
   const amount = Math.max(0, originalAmount - discountAmount);
   const { orgStripe } = await getProductOrgStripe(product);
@@ -5276,20 +5452,12 @@ app.get('/api/payments/publishable-key', asyncRoute(async (request, response) =>
   const product = await getProduct(productId);
   const orgId = product.org_id || VYS_ORG_ID;
 
-  if (orgId === VYS_ORG_ID) {
-    if (!stripePublishableKey) throw httpError('Na serveru chybí STRIPE_PUBLISHABLE_KEY.', 500);
-    return response.json({ publishableKey: stripePublishableKey });
-  }
+  if (!stripePublishableKey) throw httpError('Na serveru chybí STRIPE_PUBLISHABLE_KEY.', 500);
+  if (orgId === VYS_ORG_ID) return response.json({ publishableKey: stripePublishableKey, stripeAccount: null });
 
-  const { data: org, error } = await supabase
-    .from('organizations')
-    .select('stripe_publishable_key')
-    .eq('id', orgId)
-    .maybeSingle();
-  if (error) throw error;
-  if (!org?.stripe_publishable_key) throw httpError('Organizace zatím nemá nastavený Stripe publishable key.', 409);
-
-  response.json({ publishableKey: org.stripe_publishable_key });
+  // Cizí klub: stejný veřejný klíč platformy + číslo jeho připojeného účtu.
+  const { stripeAccount, orgName } = await getProductOrgStripe(product);
+  response.json({ publishableKey: stripePublishableKey, stripeAccount, merchantName: orgName });
 }));
 
 // Dokumenty produktu visí v adminu na základním produktu: sdílí je varianta „-15"
@@ -5365,7 +5533,8 @@ app.post('/api/payments/payment-intent', asyncRoute(async (request, response) =>
   if (discountCode && !discount) throw new Error('Slevový kód nejde použít pro tento produkt.');
 
   const codeDiscountAmount = discount ? Math.round((originalAmount * discount.percent) / 100) : 0;
-  const siblingDiscount = await siblingDiscountForPurchase(parentProfileId, participantId, product.type);
+  // Sourozenecká sleva je pravidlo Team VYS, jiným klubům ji sami nedáváme.
+  const siblingDiscount = (product.org_id || VYS_ORG_ID) === VYS_ORG_ID ? await siblingDiscountForPurchase(parentProfileId, participantId, product.type) : 0;
   const discountAmount = codeDiscountAmount + siblingDiscount;
   const amount = Math.max(0, originalAmount - discountAmount);
   if (amount <= 0) throw new Error('Částka platby musí být větší než 0 Kč.');
@@ -5401,12 +5570,15 @@ app.post('/api/payments/payment-intent', asyncRoute(async (request, response) =>
     extra_places: extraPlaces ? extraPlaces.join('|') : '',
   };
 
-  const connectDestination = await connectDestinationForProduct(product);
-  const { orgStripe: piOrgStripe } = await getProductOrgStripe(product);
+  const { orgStripe: piOrgStripe, orgName: piOrgName, stripeAccount: piStripeAccount } = await getProductOrgStripe(product);
+  // Platba klubu leží na jeho Stripe účtu. Starší appka o tom neví a platební okno by spadlo.
+  if (piStripeAccount && request.body.connect !== true) {
+    throw httpError('Platbu tomuhle klubu umí až novější verze aplikace. Aktualizuj ji prosím, nebo zaplať na webu app.aplikacevys.cz.', 409);
+  }
   const paymentIntent = await piOrgStripe.paymentIntents.create({
     amount: amount * 100,
     currency: 'czk',
-    description: `Team VYS · ${product.title} · ${participantName}`,
+    description: `${piOrgName} · ${product.title} · ${participantName}`,
     receipt_email: receiptEmail || undefined,
     metadata,
     automatic_payment_methods: { enabled: true, allow_redirects: 'never' },
@@ -5436,9 +5608,13 @@ app.post('/api/payments/confirm-payment-intent', asyncRoute(async (request, resp
   requireStripe();
 
   const paymentIntentId = requiredString(request.body.paymentIntentId, 'paymentIntentId');
-  const paymentIntent = await stripe.paymentIntents.retrieve(paymentIntentId);
+  const { object: paymentIntent, orgId: paymentOrgId } = await retrieveFromOwningStripe(
+    actor,
+    optionalString(request.body.productId),
+    (client) => client.paymentIntents.retrieve(paymentIntentId),
+  );
   assertPaymentIntentAccessible(actor, paymentIntent);
-  const purchase = await finalizePaymentIntent(paymentIntent);
+  const purchase = await finalizePaymentIntent(paymentIntent, { sourceOrgId: paymentOrgId });
 
   response.json({ purchase: toClientPurchase(purchase) });
 }));
@@ -8853,8 +9029,13 @@ app.post('/api/payments/confirm', asyncRoute(async (request, response) => {
   requireStripe();
 
   const sessionId = requiredString(request.body.sessionId, 'sessionId');
-  const session = await stripe.checkout.sessions.retrieve(sessionId, { expand: ['payment_intent'] });
+  const { object: session, orgId: sessionOrgId } = await retrieveFromOwningStripe(
+    actor,
+    optionalString(request.body.productId),
+    (client) => client.checkout.sessions.retrieve(sessionId, { expand: ['payment_intent'] }),
+  );
   assertCheckoutSessionAccessible(actor, session);
+  await assertConnectPaymentOrg(sessionOrgId, { productId: session.metadata?.product_id });
 
   if (session.payment_status !== 'paid') throw new Error('Stripe payment is not paid yet.');
 
@@ -8875,7 +9056,7 @@ app.post('/api/payments/confirm', asyncRoute(async (request, response) => {
     discount_amount: metadata.discount_amount ? Number(metadata.discount_amount) : 0,
     price_label: metadata.price_label || `${amount} Kč`,
     place: requiredString(metadata.place, 'place metadata'),
-    org_id: optionalString(metadata.org_id) || VYS_ORG_ID,
+    org_id: sessionOrgId && sessionOrgId !== VYS_ORG_ID ? sessionOrgId : optionalString(metadata.org_id) || VYS_ORG_ID,
     status: 'Zaplaceno',
     paid_at: new Date(session.created * 1000).toLocaleDateString('cs-CZ'),
     event_date: metadata.event_date || null,
@@ -8999,7 +9180,7 @@ async function resolveCoachContact(coachId) {
 // Reuses the coach's Express account (creating it on first call) and mints a
 // fresh onboarding link. Links are only valid ~5 minutes, so never cache this.
 async function createCoachOnboardingLink(coachId, coachOrgId, returnUrl, refreshUrl) {
-  const coachStripe = await requireOrgStripe(coachOrgId);
+  const coachStripe = await requirePayoutStripe(coachOrgId);
 
   const { data: coachRow, error: coachRowError } = await supabase
     .from('coach_profiles')
@@ -9502,7 +9683,7 @@ app.get('/api/coach/stripe-status', asyncRoute(async (request, response) => {
   const accountId = coach.stripe_account_id || null;
   if (!accountId) return response.json({ accountId: null, payoutsEnabled: false, detailsSubmitted: false });
 
-  const coachStripe = await requireOrgStripe(coach.org_id || VYS_ORG_ID);
+  const coachStripe = await requirePayoutStripe(coach.org_id || VYS_ORG_ID);
   const account = await coachStripe.accounts.retrieve(accountId);
   response.json({
     accountId,
@@ -9558,7 +9739,7 @@ app.get('/api/admin/coaches/:coachId/payout-readiness', asyncRoute(async (reques
   if ((coach.org_id || VYS_ORG_ID) !== orgId) throw httpError('Můžete spravovat pouze trenéry vlastní organizace.', 403);
   if (!coach.stripe_account_id) return response.json({ ready: false, reason: 'no-account' });
 
-  const coachStripe = await requireOrgStripe(coach.org_id || VYS_ORG_ID);
+  const coachStripe = await requirePayoutStripe(coach.org_id || VYS_ORG_ID);
   const account = await coachStripe.accounts.retrieve(coach.stripe_account_id);
   const transfersCapability = account.capabilities?.transfers || 'inactive';
   const currentlyDue = account.requirements?.currently_due || [];
@@ -9602,7 +9783,7 @@ app.get('/api/admin/trainer-payouts/:coachId/:periodKey/status', asyncRoute(asyn
   if (!row) return response.json({ found: false });
   if ((row.org_id || VYS_ORG_ID) !== orgId) throw httpError('Cizí organizace.', 403);
 
-  const payoutStripe = await requireOrgStripe(row.org_id || VYS_ORG_ID);
+  const payoutStripe = await requirePayoutStripe(row.org_id || VYS_ORG_ID);
   const result = { found: true, transfer: row, stripe: null, accountBalance: null, payouts: [], errors: [] };
 
   if (row.stripe_transfer_id) {
@@ -9715,7 +9896,7 @@ app.post('/api/admin/trainer-payouts', asyncRoute(async (request, response) => {
   if (netAmount <= 0) throw new Error('Částka výplaty po srážce daně musí být větší než 0 Kč.');
 
   // Use the org's own Stripe client for the transfer.
-  const payoutStripe = await requireOrgStripe(coachOrgId);
+  const payoutStripe = await requirePayoutStripe(coachOrgId);
 
   const transferParams = {
     amount: netAmount * 100,
@@ -13737,34 +13918,57 @@ async function provisionOrganizationFromCheckout(session) {
   if (existing) return existing;
 
   const orgName = requiredString(metadata.org_name, 'org_name');
-  const contactEmail = requiredString(metadata.contact_email, 'contact_email').toLowerCase();
   const adminName = requiredString(metadata.admin_name, 'admin_name');
-  const adminUserId = optionalString(metadata.admin_user_id);
-  const ico = optionalString(metadata.ico);
-  const aresName = optionalString(metadata.ares_name);
-  const legalVersion = optionalString(metadata.legal_version) || 'unknown';
-  const consentAt = new Date().toISOString();
 
   // Approval gate: new orgs are NOT live after checkout. The super admin must
   // approve them in /admin/organizace; only then does the 30-day trial start.
+  const provisioned = await provisionOrganization({
+    orgName,
+    contactEmail: requiredString(metadata.contact_email, 'contact_email').toLowerCase(),
+    adminName,
+    adminUserId: optionalString(metadata.admin_user_id),
+    ico: optionalString(metadata.ico),
+    aresName: optionalString(metadata.ares_name),
+    legalVersion: optionalString(metadata.legal_version) || 'unknown',
+    sportType: optionalString(metadata.sport_type),
+    city: optionalString(metadata.city),
+    modules: orgModulesFromMetadata(metadata.org_modules),
+    stripeCustomerId: customerId,
+    status: 'pending_approval',
+    note: `Org registration: ${orgName}`,
+  });
+
+  // No password e-mail to the org admin here — the password already exists and
+  // the approval e-mail is sent only after the super admin approves the org.
+  // The super admin gets a heads-up that a new org is waiting for review.
+  await safelySendOrgPendingApprovalEmail(provisioned, adminName);
+  console.info(`Provisioned organization ${provisioned.id} (${orgName}) for Stripe customer ${customerId} — pending super admin approval.`);
+  return provisioned;
+}
+
+// Založí řádek organizace, souhlasy a povýší účet správce. Používá ho registrace
+// s předplatným (čeká na schválení) i registrace na pozvánku zdarma (hned aktivní).
+async function provisionOrganization({ orgName, contactEmail, adminName, adminUserId, ico, aresName, legalVersion, sportType, city, modules, stripeCustomerId, status, note }) {
+  const consentAt = new Date().toISOString();
+
   const { data: org, error: orgError } = await supabase
     .from('organizations')
     .insert({
       name: orgName,
       org_type: 'external',
-      sport_type: optionalString(metadata.sport_type),
-      city: optionalString(metadata.city),
+      sport_type: sportType || null,
+      city: city || null,
       contact_email: contactEmail,
-      ico,
-      ares_name: aresName,
-      stripe_customer_id: customerId,
-      subscription_status: 'pending_approval',
+      ico: ico || null,
+      ares_name: aresName || null,
+      stripe_customer_id: stripeCustomerId || null,
+      subscription_status: status,
       trial_ends_at: null,
       terms_accepted_at: consentAt,
       terms_version: legalVersion,
       dpa_accepted_at: consentAt,
       dpa_version: legalVersion,
-      feature_flags: externalOrgFeatureFlags(orgModulesFromMetadata(metadata.org_modules)),
+      feature_flags: externalOrgFeatureFlags(modules),
     })
     .select('id,name,contact_email')
     .single();
@@ -13779,7 +13983,7 @@ async function provisionOrganizationFromCheckout(session) {
   // Allow the admin email through the existing admin-invite gate, scoped to the new org.
   const { error: inviteError } = await supabase
     .from('admin_account_invites')
-    .upsert({ email: contactEmail, active: true, note: `Org registration: ${orgName}`, org_id: org.id }, { onConflict: 'email' });
+    .upsert({ email: contactEmail, active: true, note: note || `Org registration: ${orgName}`, org_id: org.id }, { onConflict: 'email' });
   if (inviteError) throw inviteError;
 
   // Promote the auth account (created at registration with the chosen password)
@@ -13823,11 +14027,6 @@ async function provisionOrganizationFromCheckout(session) {
     provisionedUserId = created?.user?.id || null;
   }
 
-  // No password e-mail to the org admin here — the password already exists and
-  // the approval e-mail is sent only after the super admin approves the org.
-  // The super admin gets a heads-up that a new org is waiting for review.
-  await safelySendOrgPendingApprovalEmail(org, adminName);
-  console.info(`Provisioned organization ${org.id} (${orgName}) for Stripe customer ${customerId} — pending super admin approval.`);
   return { ...org, adminUserId: provisionedUserId };
 }
 
@@ -13883,33 +14082,42 @@ async function syncOrgSubscriptionStatus(subscription, isDeleted) {
   if (error) throw error;
 }
 
-async function sendOrgOnboardingEmail(org, adminName, trialEndsAt) {
+async function sendOrgOnboardingEmail(org, adminName, trialEndsAt, { free = false } = {}) {
   const emailer = paymentEmailer();
   if (!emailer || !org.contact_email) {
     console.info(`Org onboarding email skipped for ${org.id}: SMTP not configured or missing contact email.`);
     return;
   }
 
-  const trialEndDate = new Date(trialEndsAt).toLocaleDateString('cs-CZ');
+  const billingLines = free
+    ? ['Systém máte od nás zdarma. Kartu jsme po vás nechtěli a nic se vám nestrhává.']
+    : [`Zkušební období zdarma běží do ${new Date(trialEndsAt).toLocaleDateString('cs-CZ')}. Potom se začne účtovat předplatné, které jste si vybrali.`];
   const lines = [
     `Dobrý den, ${adminName},`,
     '',
-    `vaše organizace ${org.name} byla schválena a je aktivní. Vítejte na platformě Team VYS!`,
+    free
+      ? `váš klub ${org.name} je založený a můžete začít.`
+      : `vaše organizace ${org.name} byla schválena a je aktivní. Vítejte!`,
     '',
-    `Zkušební období zdarma běží do ${trialEndDate}. Poté se účtuje ${ORG_MONTHLY_PRICE_CZK} Kč měsíčně.`,
+    ...billingLines,
     '',
     `Přihlaste se do administrace na ${WEB_APP_URL}/admin/prihlaseni`,
     'e-mailem a heslem, které jste si zvolili při registraci.',
     '',
-    'První kroky: nahrajte logo, pozvěte prvního trenéra a založte první kroužek.',
+    'První kroky:',
+    '1. V Nastavení klikněte na „Propojit Stripe“, ať vám rodiče můžou platit kartou. Zabere to asi 10 minut a peníze chodí rovnou na váš účet.',
+    '2. Založte první kroužek nebo lekci.',
+    '3. Pozvěte trenéry a pošlete rodičům odkaz na aplikaci.',
     '',
-    'Děkujeme, Team VYS s.r.o.',
+    'Kdyby cokoli nešlo, stačí odpovědět na tento e-mail.',
+    '',
+    'Team VYS s.r.o.',
   ];
 
   await emailer.sendMail({
     from: smtpFrom,
     to: org.contact_email,
-    subject: `Organizace ${org.name} byla schválena — Team VYS`,
+    subject: free ? `Klub ${org.name} je založený` : `Organizace ${org.name} byla schválena`,
     text: lines.join('\n'),
   });
 }
@@ -13933,7 +14141,7 @@ async function sendOrgTrialEndingEmail(subscription) {
 
 // --- Super admin approval gate (Phase 8) -----------------------------------
 
-const WEB_APP_URL = process.env.WEB_APP_URL || 'https://teamvys.cz';
+const WEB_APP_URL = (envValue('WEB_APP_URL') || 'https://www.aplikacevys.cz').replace(/\/+$/, '');
 
 async function superAdminEmails() {
   const { data, error } = await supabase
@@ -13995,7 +14203,7 @@ async function sendOrgRejectionEmail(org) {
   await emailer.sendMail({
     from: smtpFrom,
     to: org.contact_email,
-    subject: `Team VYS — registrace organizace ${org.name} nebyla schválena`,
+    subject: `Registrace organizace ${org.name} nebyla schválena`,
     text: [
       'Dobrý den,',
       '',
@@ -14100,11 +14308,31 @@ function assertOrgRegisterRateLimit(request) {
 }
 
 // Public endpoint: organization self-registration → Stripe Checkout (web only).
+// Pozvánka zdarma: super admin ji vytvoří v /admin/organizace a pošle klubu odkaz
+// /registrace?pozvanka=KÓD. Klub se zaregistruje bez karty a je hned aktivní.
+async function orgInviteByCode(rawCode) {
+  const code = String(rawCode || '').trim().toUpperCase();
+  if (!/^[A-Z0-9]{6,24}$/.test(code)) throw httpError('Pozvánka není platná.', 404);
+  const { data, error } = await supabase.from('org_invites').select('code,note,expires_at,used_at').eq('code', code).maybeSingle();
+  if (error) throw error;
+  if (!data) throw httpError('Pozvánka není platná.', 404);
+  if (data.used_at) throw httpError('Tahle pozvánka už byla použitá.', 409);
+  if (data.expires_at && new Date(data.expires_at).getTime() < Date.now()) throw httpError('Platnost pozvánky vypršela. Napište nám o novou.', 410);
+  return data;
+}
+
+app.get('/api/orgs/invite/:code', asyncRoute(async (request, response) => {
+  requireServices();
+  const invite = await orgInviteByCode(request.params.code);
+  response.json({ valid: true, code: invite.code });
+}));
+
 app.post('/api/orgs/register', asyncRoute(async (request, response) => {
   requireServices();
-  requireStripe();
   if (!ORG_SELF_REGISTRATION_ENABLED) throw httpError('Registrace nové organizace je momentálně vypnutá.', 403);
   assertOrgRegisterRateLimit(request);
+  const invite = optionalString(request.body.inviteCode) ? await orgInviteByCode(request.body.inviteCode) : null;
+  if (!invite) requireStripe();
 
   const orgName = requiredString(request.body.orgName, 'orgName');
   const contactEmail = requiredString(request.body.contactEmail, 'contactEmail').toLowerCase();
@@ -14113,8 +14341,8 @@ app.post('/api/orgs/register', asyncRoute(async (request, response) => {
   const password = requiredString(request.body.password, 'password');
   const sportType = optionalString(request.body.sportType);
   const city = optionalString(request.body.city);
-  const successUrl = requiredString(request.body.successUrl, 'successUrl');
-  const cancelUrl = requiredString(request.body.cancelUrl, 'cancelUrl');
+  const successUrl = invite ? '' : requiredString(request.body.successUrl, 'successUrl');
+  const cancelUrl = invite ? '' : requiredString(request.body.cancelUrl, 'cancelUrl');
   const legalVersion = requiredString(request.body.legalVersion, 'legalVersion');
   if (request.body.acceptedTerms !== true) throw httpError('Musíte souhlasit s obchodními podmínkami a zpracováním osobních údajů.', 400);
   if (request.body.acceptedDpa !== true) throw httpError('Musíte souhlasit se zpracovatelskou smlouvou.', 400);
@@ -14126,8 +14354,12 @@ app.post('/api/orgs/register', asyncRoute(async (request, response) => {
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(contactEmail)) throw httpError('Neplatný kontaktní e-mail.', 400);
   if (password.length < 8) throw httpError('Heslo musí mít alespoň 8 znaků.', 400);
 
-  // Existence verification: the IČO must be a real subject in ARES.
-  const { ico, aresName } = await verifyIcoInAres(requiredString(request.body.ico, 'ico'));
+  // Existence verification: the IČO must be a real subject in ARES. Pozvaný klub
+  // (ručí za něj super admin) ho vyplnit nemusí — trenér nemusí mít IČO hned.
+  const rawIco = optionalString(request.body.ico);
+  const { ico, aresName } = invite && !rawIco
+    ? { ico: null, aresName: null }
+    : await verifyIcoInAres(requiredString(request.body.ico, 'ico'));
 
   // Refuse duplicate registration for an email that already owns an org.
   const { data: duplicate, error: duplicateError } = await supabase
@@ -14140,14 +14372,16 @@ app.post('/api/orgs/register', asyncRoute(async (request, response) => {
   if (duplicate) throw httpError('Organizace s tímto e-mailem už existuje.', 409);
 
   // Refuse duplicate registration for an IČO that already owns an org.
-  const { data: icoDuplicate, error: icoDuplicateError } = await supabase
-    .from('organizations')
-    .select('id')
-    .eq('ico', ico)
-    .neq('subscription_status', 'canceled')
-    .maybeSingle();
-  if (icoDuplicateError) throw icoDuplicateError;
-  if (icoDuplicate) throw httpError('Organizace s tímto IČO už existuje.', 409);
+  if (ico) {
+    const { data: icoDuplicate, error: icoDuplicateError } = await supabase
+      .from('organizations')
+      .select('id')
+      .eq('ico', ico)
+      .neq('subscription_status', 'canceled')
+      .maybeSingle();
+    if (icoDuplicateError) throw icoDuplicateError;
+    if (icoDuplicate) throw httpError('Organizace s tímto IČO už existuje.', 409);
+  }
 
   const adminName = `${adminFirstName} ${adminLastName}`;
 
@@ -14157,6 +14391,50 @@ app.post('/api/orgs/register', asyncRoute(async (request, response) => {
   // No password-setup e-mail is sent — the admin already has their password.
   const adminUserId = await upsertPendingOrgAdminUser(contactEmail, password, adminName);
 
+  if (invite) {
+    // Pozvánku zabereme dřív, než klub vznikne — dva souběžné požadavky nesmí založit dva kluby.
+    const { data: claimed, error: claimError } = await supabase
+      .from('org_invites')
+      .update({ used_at: new Date().toISOString() })
+      .eq('code', invite.code)
+      .is('used_at', null)
+      .select('code');
+    if (claimError) throw claimError;
+    if (!claimed || claimed.length === 0) throw httpError('Tahle pozvánka už byla použitá.', 409);
+
+    let org;
+    try {
+      org = await provisionOrganization({
+        orgName,
+        contactEmail,
+        adminName,
+        adminUserId,
+        ico,
+        aresName,
+        legalVersion,
+        sportType,
+        city,
+        modules: { ...DEFAULT_NEW_CLUB_MODULES, ...parseOrgModulesInput(request.body.modules) },
+        stripeCustomerId: null,
+        status: 'active',
+        note: `Pozvánka zdarma: ${orgName}`,
+      });
+    } catch (provisionError) {
+      await supabase.from('org_invites').update({ used_at: null }).eq('code', invite.code);
+      throw provisionError;
+    }
+    await supabase.from('org_invites').update({ used_org_id: org.id }).eq('code', invite.code);
+
+    try {
+      await sendOrgOnboardingEmail(org, adminName, null, { free: true });
+    } catch (emailError) {
+      console.error(`Free org welcome email failed for ${org.id}:`, emailError);
+    }
+    console.info(`Organization ${org.id} (${orgName}) created from free invite ${invite.code}.`);
+    response.json({ free: true, orgId: org.id, orgName: org.name, loginUrl: `${WEB_APP_URL}/admin/prihlaseni` });
+    return;
+  }
+
   const orgMetadata = {
     org_registration: 'true',
     org_name: orgName,
@@ -14165,7 +14443,7 @@ app.post('/api/orgs/register', asyncRoute(async (request, response) => {
     contact_email: contactEmail,
     admin_name: adminName,
     admin_user_id: adminUserId || '',
-    ico,
+    ico: ico || '',
     ares_name: aresName || '',
     plan: planKey,
     legal_version: legalVersion,
@@ -14227,8 +14505,8 @@ app.post('/api/orgs/finalize', asyncRoute(async (request, response) => {
 }));
 
 // --- Stripe Connect for organizations ---------------------------------------
-// Each external org onboards its own Stripe Express account; parent payments
-// for the org's products are routed there via destination charges.
+// Každý cizí klub má vlastní Stripe účet připojený k platformě (plný dashboard).
+// Platby rodičů jsou přímé platby na tomto účtu (hlavička Stripe-Account).
 async function requireOrgAdminWithOrg(request) {
   const profile = await requireAdmin(request);
 
@@ -14276,7 +14554,33 @@ async function requireAnyAdminOrg(request) {
   return { profile, org };
 }
 
-// Org admin: create / resume Stripe Express onboarding for the organization.
+// Správce klubu: založit (nebo dokončit) Stripe účet klubu. Účet je klubu — má
+// k němu plný Stripe dashboard, platí si poplatky Stripu a případné ztráty řeší
+// Stripe s ním. My k němu máme jen přístup platformy, žádné klíče si neukládáme.
+async function createClubStripeAccount(org) {
+  const base = {
+    country: 'CZ',
+    email: org.contact_email || undefined,
+    business_profile: { name: org.name },
+    metadata: { org_id: org.id, org_name: org.name },
+  };
+  try {
+    return await stripe.accounts.create({
+      ...base,
+      controller: {
+        stripe_dashboard: { type: 'full' },
+        fees: { payer: 'account' },
+        losses: { payments: 'stripe' },
+      },
+    });
+  } catch (controllerError) {
+    if (controllerError?.type !== 'StripeInvalidRequestError') throw controllerError;
+    // Starší nastavení platformy: stejný účet se dřív zakládal jako „standard“.
+    console.warn(`Stripe account with controller properties refused for org ${org.id}: ${controllerError.message}. Retrying as standard.`);
+    return stripe.accounts.create({ ...base, type: 'standard' });
+  }
+}
+
 app.post('/api/orgs/connect/onboarding', asyncRoute(async (request, response) => {
   requireServices();
   requireStripe();
@@ -14284,23 +14588,37 @@ app.post('/api/orgs/connect/onboarding', asyncRoute(async (request, response) =>
 
   const returnUrl = requiredString(request.body.returnUrl, 'returnUrl');
   const refreshUrl = requiredString(request.body.refreshUrl, 'refreshUrl');
+  if (!/^https:\/\//.test(returnUrl) || !/^https:\/\//.test(refreshUrl)) {
+    if (isProduction) throw httpError('Neplatná návratová adresa.', 400);
+  }
+
+  // Webhook pro platby klubů si server založí sám. Když to klíč nedovolí,
+  // platby fungují dál (potvrzuje je i appka), jen o tom dáme vědět.
+  try {
+    await ensureConnectWebhook();
+  } catch (webhookError) {
+    console.error('Stripe Connect webhook setup failed:', webhookError?.message || webhookError);
+    await notifyPlatformStripeProblem(webhookError, 'založení webhooku pro platby klubů');
+  }
 
   let accountId = org.stripe_connect_account_id;
   if (!accountId) {
-    const account = await stripe.accounts.create({
-      type: 'express',
-      country: 'CZ',
-      email: org.contact_email || undefined,
-      business_profile: { name: org.name },
-      metadata: { org_id: org.id, org_name: org.name },
-    });
+    const account = await createClubStripeAccount(org);
     accountId = account.id;
 
-    const { error: updateError } = await supabase
+    // Jen když mezitím nevznikl jiný — dvojklik nesmí klubu založit dva účty.
+    const { data: saved, error: updateError } = await supabase
       .from('organizations')
-      .update({ stripe_connect_account_id: accountId })
-      .eq('id', org.id);
+      .update({ stripe_connect_account_id: accountId, stripe_connect_charges_enabled: false })
+      .eq('id', org.id)
+      .is('stripe_connect_account_id', null)
+      .select('id');
     if (updateError) throw updateError;
+    if (!saved || saved.length === 0) {
+      const fresh = await orgConnectRow(org.id, { fresh: true });
+      accountId = fresh?.stripe_connect_account_id || accountId;
+    }
+    orgConnectCache.delete(org.id);
   }
 
   const accountLink = await stripe.accountLinks.create({
@@ -14313,14 +14631,14 @@ app.post('/api/orgs/connect/onboarding', asyncRoute(async (request, response) =>
   response.json({ accountId, onboardingUrl: accountLink.url });
 }));
 
-// Org admin: current Connect status (also syncs charges_enabled from Stripe).
+// Správce klubu: stav propojení (zároveň ho srovná s tím, co říká Stripe).
 app.get('/api/orgs/connect/status', asyncRoute(async (request, response) => {
   requireServices();
   requireStripe();
   const { org } = await requireOrgAdminWithOrg(request);
 
   if (!org.stripe_connect_account_id) {
-    response.json({ connected: false, chargesEnabled: false, payoutsEnabled: false, detailsSubmitted: false });
+    response.json({ connected: false, chargesEnabled: false, payoutsEnabled: false, detailsSubmitted: false, requirementsDue: 0 });
     return;
   }
 
@@ -14332,6 +14650,7 @@ app.get('/api/orgs/connect/status', asyncRoute(async (request, response) => {
       .from('organizations')
       .update({ stripe_connect_charges_enabled: chargesEnabled })
       .eq('id', org.id);
+    orgConnectCache.delete(org.id);
   }
 
   response.json({
@@ -14340,108 +14659,156 @@ app.get('/api/orgs/connect/status', asyncRoute(async (request, response) => {
     chargesEnabled,
     payoutsEnabled: account.payouts_enabled === true,
     detailsSubmitted: account.details_submitted === true,
+    requirementsDue: (account.requirements?.currently_due || []).length,
+    disabledReason: account.requirements?.disabled_reason || null,
+    dashboardUrl: 'https://dashboard.stripe.com/',
   });
 }));
 
-// GET /api/orgs/stripe/status — returns per-org Stripe configuration status.
-// Returns whether keys are configured + publishable key (safe to share).
-// Used by admin panel to show "Stripe je nastavený" vs setup form.
-app.get('/api/orgs/stripe/status', asyncRoute(async (request, response) => {
+// Vlastní Stripe klíče klubu skončily 14. 12. 2026 — tajný klíč v databázi mohl
+// přečíst každý člen klubu. Klub se teď propojuje tlačítkem (Stripe Connect).
+app.all(['/api/orgs/stripe/status', '/api/orgs/stripe/save-keys', '/api/orgs/stripe/keys'], asyncRoute(async () => {
+  throw httpError('Zadávání Stripe klíčů jsme zrušili. Obnovte stránku a použijte tlačítko Propojit Stripe.', 410);
+}));
+
+// --- E-maily klubu ------------------------------------------------------------
+// Jméno odesílatele, adresa pro odpovědi a podpis e-mailů, které rodičům chodí
+// za klub (potvrzení platby, storna, zrušené tréninky…). Odesílá se z naší adresy.
+function platformSenderAddress() {
+  return (/<([^>]+)>/.exec(smtpFrom || '')?.[1] || smtpFrom || '').trim();
+}
+
+async function orgEmailSettingsPayload(orgId) {
+  const { data, error } = await supabase.from('organizations').select('name,contact_email,email_settings').eq('id', orgId).maybeSingle();
+  if (error) throw error;
+  const settings = parseOrgEmailSettings(data?.email_settings);
+  return {
+    ...settings,
+    defaultSenderName: cleanEmailSenderName(data?.name),
+    defaultReplyTo: normalizedEmail(data?.contact_email) || '',
+    fromAddress: platformSenderAddress(),
+    sendingReady: Boolean(paymentEmailer()),
+  };
+}
+
+app.get('/api/orgs/email-settings', asyncRoute(async (request, response) => {
+  requireServices();
+  const { org } = await requireOrgAdminWithOrg(request);
+  response.json(await orgEmailSettingsPayload(org.id));
+}));
+
+app.put('/api/orgs/email-settings', asyncRoute(async (request, response) => {
   requireServices();
   const { org } = await requireOrgAdminWithOrg(request);
 
-  // VYS is always configured via env vars.
-  if (org.id === VYS_ORG_ID) {
-    response.json({ configured: true, publishableKey: null, webhookConfigured: false, isVys: true });
-    return;
-  }
+  const rawReplyTo = String(request.body.replyTo || '').trim();
+  if (rawReplyTo && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawReplyTo)) throw httpError('Adresa pro odpovědi nevypadá jako e-mail.', 400);
+  if (String(request.body.signature || '').length > 400) throw httpError('Podpis může mít nejvýš 400 znaků.', 400);
+  const settings = parseOrgEmailSettings(request.body);
 
-  const { data: orgData, error } = await supabase
-    .from('organizations')
-    .select('stripe_secret_key,stripe_publishable_key,stripe_webhook_secret')
-    .eq('id', org.id)
-    .maybeSingle();
+  const { error } = await supabase.from('organizations').update({ email_settings: settings }).eq('id', org.id);
+  if (error) throw error;
+  emailBrandCache.delete(org.id);
+  response.json(await orgEmailSettingsPayload(org.id));
+}));
+
+// Zkušební e-mail jde jen na adresu přihlášeného správce, nikomu jinému.
+app.post('/api/orgs/email-settings/test', asyncRoute(async (request, response) => {
+  requireServices();
+  const { profile, org } = await requireOrgAdminWithOrg(request);
+  const emailer = paymentEmailer();
+  if (!emailer) throw httpError('Odesílání e-mailů teď není na serveru nastavené.', 503);
+
+  const { data: profileRow } = await supabase.from('app_profiles').select('email').eq('id', profile.id).maybeSingle();
+  const to = normalizedEmail(profileRow?.email) || normalizedEmail(profile.email);
+  if (!to) throw httpError('U vašeho účtu chybí e-mail.', 400);
+
+  emailBrandCache.delete(org.id);
+  const brand = await emailBrandForOrg(org.id);
+  await emailer.sendMail({
+    ...emailSenderFor(brand),
+    to,
+    subject: `Zkouška e-mailu — ${brand.name}`,
+    text: `Takhle uvidí rodiče e-maily od klubu ${brand.name}.\n\nOdpovědi půjdou na: ${brand.contactEmail || 'adresa není nastavená'}`,
+    html: brandEmailHtml({
+      heading: 'Takhle uvidí rodiče vaše e-maily',
+      intro: 'Tohle je jen zkouška. Stejně vypadá potvrzení platby nebo zpráva o zrušeném tréninku.',
+      rows: [
+        ['Odesílatel', brand.name],
+        ['Odpovědi jdou na', brand.contactEmail || 'adresa není nastavená'],
+      ],
+      outro: 'S pozdravem',
+      brand,
+    }),
+  });
+  response.json({ ok: true, to });
+}));
+
+// --- Super admin: pozvánky zdarma a webhook plateb klubů -------------------------
+app.get('/api/admin/org-invites', asyncRoute(async (request, response) => {
+  await requireSuperAdminUser(request);
+  const { data, error } = await supabase
+    .from('org_invites')
+    .select('code,note,created_at,expires_at,used_at,used_org_id')
+    .order('created_at', { ascending: false })
+    .limit(50);
   if (error) throw error;
 
-  const secretConfigured = Boolean(orgData?.stripe_secret_key);
-
-  // Verify the key is valid by making a lightweight Stripe API call.
-  let keyValid = false;
-  if (secretConfigured) {
-    try {
-      const testClient = new Stripe(orgData.stripe_secret_key);
-      await testClient.balance.retrieve();
-      keyValid = true;
-    } catch {
-      keyValid = false;
-    }
+  const orgIds = [...new Set((data || []).map((row) => row.used_org_id).filter(Boolean))];
+  const orgNames = new Map();
+  if (orgIds.length > 0) {
+    const { data: orgs } = await supabase.from('organizations').select('id,name').in('id', orgIds);
+    for (const row of orgs || []) orgNames.set(row.id, row.name);
   }
 
   response.json({
-    configured: secretConfigured && keyValid,
-    publishableKey: orgData?.stripe_publishable_key || null,
-    webhookConfigured: Boolean(orgData?.stripe_webhook_secret),
-    webhookUrl: `https://server-psi-ochre-40.vercel.app/api/stripe/webhook?org_id=${org.id}`,
-    isVys: false,
-    keyValid,
+    invites: (data || []).map((row) => ({
+      code: row.code,
+      note: row.note || '',
+      createdAt: row.created_at,
+      expiresAt: row.expires_at,
+      usedAt: row.used_at,
+      usedOrgName: row.used_org_id ? orgNames.get(row.used_org_id) || null : null,
+      url: `${WEB_APP_URL}/registrace?pozvanka=${row.code}`,
+    })),
   });
 }));
 
-// POST /api/orgs/stripe/save-keys — saves org's own Stripe API keys.
-// Admin-only. Validates the secret key against Stripe before saving.
-app.post('/api/orgs/stripe/save-keys', asyncRoute(async (request, response) => {
-  requireServices();
-  const { org } = await requireOrgAdminWithOrg(request);
+app.post('/api/admin/org-invites', asyncRoute(async (request, response) => {
+  const userId = await requireSuperAdminUser(request);
+  const note = String(request.body.note || '').trim().slice(0, 120);
+  // Bez 0/O a 1/I, ať se kód dá přečíst i nadiktovat.
+  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  const code = Array.from(crypto.randomBytes(10), (byte) => alphabet[byte % alphabet.length]).join('');
+  const expiresAt = new Date(Date.now() + 60 * MS_PER_DAY).toISOString();
 
-  if (org.id === VYS_ORG_ID) {
-    throw httpError('VYS organizace používá globální Stripe klíče z prostředí.', 400);
-  }
-
-  const secretKey = requiredString(request.body.secretKey, 'secretKey');
-  const publishableKey = requiredString(request.body.publishableKey, 'publishableKey');
-  const webhookSecret = optionalString(request.body.webhookSecret);
-
-  if (!secretKey.startsWith('sk_')) throw httpError('Zadej platný Stripe secret key (začíná sk_).', 400);
-  if (!publishableKey.startsWith('pk_')) throw httpError('Zadej platný Stripe publishable key (začíná pk_).', 400);
-
-  // Validate secret key against Stripe.
-  try {
-    const testClient = new Stripe(secretKey);
-    await testClient.balance.retrieve();
-  } catch (stripeError) {
-    throw httpError(`Stripe secret key není platný: ${stripeError.message}`, 400);
-  }
-
-  // Invalidate cache for this org.
-  orgStripeCache.delete(org.id);
-
-  await supabase
-    .from('organizations')
-    .update({
-      stripe_secret_key: secretKey,
-      stripe_publishable_key: publishableKey,
-      ...(webhookSecret ? { stripe_webhook_secret: webhookSecret } : {}),
-    })
-    .eq('id', org.id);
-
-  response.json({ ok: true, webhookUrl: `https://server-psi-ochre-40.vercel.app/api/stripe/webhook?org_id=${org.id}` });
+  const { error } = await supabase.from('org_invites').insert({ code, note: note || null, created_by: userId, expires_at: expiresAt });
+  if (error) throw error;
+  response.json({ code, note, expiresAt, url: `${WEB_APP_URL}/registrace?pozvanka=${code}` });
 }));
 
-// DELETE /api/orgs/stripe/keys — removes org's Stripe keys (disconnect).
-app.delete('/api/orgs/stripe/keys', asyncRoute(async (request, response) => {
-  requireServices();
-  const { org } = await requireOrgAdminWithOrg(request);
-
-  if (org.id === VYS_ORG_ID) throw httpError('VYS nelze odpojit.', 400);
-
-  orgStripeCache.delete(org.id);
-
-  await supabase
-    .from('organizations')
-    .update({ stripe_secret_key: null, stripe_publishable_key: null, stripe_webhook_secret: null })
-    .eq('id', org.id);
-
+app.delete('/api/admin/org-invites/:code', asyncRoute(async (request, response) => {
+  await requireSuperAdminUser(request);
+  const code = String(request.params.code || '').trim().toUpperCase();
+  const { error } = await supabase.from('org_invites').delete().eq('code', code).is('used_at', null);
+  if (error) throw error;
   response.json({ ok: true });
+}));
+
+app.get('/api/admin/platform/stripe-connect', asyncRoute(async (request, response) => {
+  await requireSuperAdminUser(request);
+  response.json({ webhookReady: Boolean(await connectWebhookSecret()), liveMode: stripeLiveMode });
+}));
+
+app.post('/api/admin/platform/stripe-connect', asyncRoute(async (request, response) => {
+  await requireSuperAdminUser(request);
+  requireStripe();
+  try {
+    await ensureConnectWebhook();
+  } catch (webhookError) {
+    throw httpError(`Webhook se nepodařilo založit: ${stripeProblemText(webhookError)}`, 502);
+  }
+  response.json({ webhookReady: true, liveMode: stripeLiveMode });
 }));
 
 // GET /api/orgs/coach-rate — returns the org's default coach hourly rate.
@@ -15528,7 +15895,15 @@ app.get('/api/cron/pass-reminders', asyncRoute(async (request, response) => {
   response.json({ ok: true, dryRun, ...result });
 }));
 
-app.use((error, _request, response, _next) => {
+app.use((error, request, response, _next) => {
+  // Platformnímu Stripe klíči chybí oprávnění (typicky pro účty klubů). Rodiči
+  // ani správci klubu nemá smysl ukazovat název oprávnění — dozví se ho super admin.
+  if (error?.type === 'StripePermissionError') {
+    console.error(`Stripe permission error on ${request.method} ${request.path}:`, error.message);
+    notifyPlatformStripeProblem(error, `${request.method} ${request.path}`).catch(() => {});
+    response.status(503).json({ error: 'Platby kartou teď na naší straně nejsou dostupné. Už o tom víme, zkuste to prosím později.' });
+    return;
+  }
   const status = error.statusCode || 400;
   response.status(status).json({ error: error.message || 'Unexpected backend error.' });
 });

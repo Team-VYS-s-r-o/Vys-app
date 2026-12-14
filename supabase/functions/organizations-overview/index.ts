@@ -15,7 +15,8 @@
 
 import { corsHeaders, jsonResponse, supabaseRestHeaders, supabaseRestUrl } from '../_shared/http.ts';
 
-const ORG_MONTHLY_PRICE_CZK = 790;
+// Odhad: měsíční cena. Půlroční a roční balíček vychází na měsíc o něco níž.
+const ORG_MONTHLY_PRICE_CZK = 2490;
 
 type OrgRow = {
   id: string;
@@ -27,6 +28,9 @@ type OrgRow = {
   ico: string | null;
   ares_name: string | null;
   subscription_status: string;
+  stripe_customer_id: string | null;
+  stripe_connect_account_id: string | null;
+  stripe_connect_charges_enabled: boolean | null;
   trial_ends_at: string | null;
   subscription_ends_at: string | null;
   created_at: string;
@@ -74,7 +78,7 @@ async function loadOverview() {
   const [orgsResponse, membersResponse] = await Promise.all([
     fetch(
       supabaseRestUrl(
-        'organizations?select=id,name,org_type,sport_type,city,contact_email,ico,ares_name,subscription_status,trial_ends_at,subscription_ends_at,created_at&order=created_at.asc',
+        'organizations?select=id,name,org_type,sport_type,city,contact_email,ico,ares_name,subscription_status,trial_ends_at,subscription_ends_at,created_at,stripe_customer_id,stripe_connect_account_id,stripe_connect_charges_enabled&order=created_at.asc',
       ),
       { headers: supabaseRestHeaders() },
     ),
@@ -112,15 +116,21 @@ async function loadOverview() {
     coachCount: counts.get(org.id)?.coaches ?? 0,
     participantCount: counts.get(org.id)?.participants ?? 0,
     createdAt: org.created_at,
+    // Klub na pozvánku zdarma: aktivní, ale bez předplatného u nás.
+    free: org.subscription_status === 'active' && !org.stripe_customer_id,
+    // Jak daleko je klub s platbami kartou (Stripe Connect). U Team VYS nedává smysl.
+    cardPayments: org.org_type === 'vys' ? null : org.stripe_connect_charges_enabled ? 'ready' : org.stripe_connect_account_id ? 'started' : 'none',
   }));
 
-  const activeCount = organizations.filter((org) => org.subscriptionStatus === 'active').length;
+  // Do příjmu se počítají jen platící kluby, ne ty na pozvánku zdarma.
+  const activeCount = organizations.filter((org) => org.subscriptionStatus === 'active' && !org.free).length;
 
   return {
     organizations,
     totals: {
       orgCount: organizations.length,
       activeCount,
+      freeCount: organizations.filter((org) => org.free).length,
       trialingCount: organizations.filter((org) => org.subscriptionStatus === 'trialing').length,
       pastDueCount: organizations.filter((org) => org.subscriptionStatus === 'past_due').length,
       monthlyRevenueCzk: activeCount * ORG_MONTHLY_PRICE_CZK,
