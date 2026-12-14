@@ -11143,7 +11143,8 @@ async function computeRegionFinance(orgId, region, percent, coordinatorId, commi
 // Rozpad kraje po městech pro mapu v přehledu koordinátora (stejný obsah jako
 // mapa kroužků v adminu): kdo tam učí, termíny, děti, dokumenty, hodnocení,
 // zisk a výdaje, smlouvy s halou a faktury. Počítá se na serveru, aby citlivá
-// čísla podle oprávnění vůbec neopustila server.
+// čísla podle oprávnění vůbec neopustila server. Město s víc halami nese ve
+// `spots` totéž pro každou halu zvlášť — mapa ho po přiblížení rozdělí.
 function locationTextKey(value) {
   return String(value || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
 }
@@ -11151,6 +11152,39 @@ function locationTextKey(value) {
 function isCourseProductType(type) {
   const normalized = locationTextKey(type);
   return !normalized.includes('tabor') && !normalized.includes('workshop');
+}
+
+// Kroužky blíž než tohle jsou v jedné budově, i když mají halu pojmenovanou pokaždé trochu jinak.
+const SAME_BUILDING_METERS = 60;
+// Stejně pojmenovaná hala („Tělocvična") dál než tohle je jiné místo.
+const SAME_HALL_NAME_METERS = 500;
+
+function hasMapPin(product) {
+  return [product.latitude, product.longitude].every((value) => value !== null && Number.isFinite(Number(value)));
+}
+
+// Název haly u kroužku; starší kroužky ji mají jen v místě („Vyškov · ZŠ Purkyňova").
+function hallNameOf(product) {
+  const place = String(product.place || '').trim();
+  return String(product.venue || '').trim() || place.split('·').slice(1).join('·').trim() || place || String(product.city || '').trim();
+}
+
+// Rozdělí kroužky jednoho města na haly. Stejná pravidla má mapa v adminu
+// (aplikacevys.cz, groupCoursesByPlace v admin-dashboard.tsx).
+function groupCoursesByHall(products) {
+  const halls = [];
+  for (const product of products) {
+    const home = halls.find((hall) => hall.some((other) => {
+      const distance = hasMapPin(other) && hasMapPin(product)
+        ? haversineMeters(Number(other.latitude), Number(other.longitude), Number(product.latitude), Number(product.longitude))
+        : null;
+      if (locationTextKey(hallNameOf(other)) === locationTextKey(hallNameOf(product))) return distance === null || distance <= SAME_HALL_NAME_METERS;
+      return distance !== null && distance <= SAME_BUILDING_METERS;
+    }));
+    if (home) home.push(product);
+    else halls.push([product]);
+  }
+  return halls;
 }
 
 async function loadRegionGymInvoices(orgId, placeKeys) {
@@ -11166,7 +11200,8 @@ async function loadRegionGymInvoices(orgId, placeKeys) {
 
 async function buildRegionLocations({ orgId, financeData, coaches, permissions }) {
   const allCourses = (financeData.products || []).filter((product) => isCourseProductType(product.type) && String(product.city || '').trim());
-  const visibleCourses = allCourses.filter((product) => product.is_published !== false);
+  const isVisible = (product) => product.is_published !== false;
+  const visibleCourses = allCourses.filter(isVisible);
   if (visibleCourses.length === 0) return { locations: [], missingPinCount: 0 };
 
   const regionProductIds = allCourses.map((product) => product.id);
@@ -11202,37 +11237,37 @@ async function buildRegionLocations({ orgId, financeData, coaches, permissions }
   const emptyFinance = () => ({ income: 0, coachCost: 0, rent: 0, net: 0, payments: 0 });
   const cleanMeta = (product) => String(product.primary_meta || '').trim().replace(/\s*-\s*/g, '–') || product.title;
 
-  const cityKeys = Array.from(new Set(visibleCourses.map((product) => locationTextKey(product.city))));
-  const locations = [];
-  let missingPinCount = 0;
+  const placesOf = (products) => new Set(products.map((product) => product.place).filter(Boolean));
 
-  for (const cityKey of cityKeys) {
-    const cityVisible = visibleCourses.filter((product) => locationTextKey(product.city) === cityKey);
-    const cityAll = allCourses.filter((product) => locationTextKey(product.city) === cityKey);
-    const pinned = cityVisible.filter((product) => Number.isFinite(Number(product.latitude)) && Number.isFinite(Number(product.longitude)) && product.latitude !== null && product.longitude !== null);
-    if (pinned.length === 0) { missingPinCount += 1; continue; }
-
-    const places = new Set(cityAll.map((product) => product.place).filter(Boolean));
+  // Jedno místo na mapě se vším, co ukazuje jeho panel: celé město, nebo jedna hala v něm.
+  // `all` = jeho kroužky i se skrytými (kvůli starším platbám a docházce), `shared` = zápisy místa
+  // („Praha · Sokolovna"), které má ve městě víc hal. Lidé se u nich ukážou v každé z nich, ale
+  // peníze, hodnocení a faktury by se počítaly dvakrát — zůstanou jen v součtu města.
+  const describePlace = ({ key, label, kind, all, shared, cityProductIds }) => {
+    const visible = all.filter(isVisible);
+    const pinned = visible.filter(hasMapPin);
+    const allPlaces = placesOf(all);
+    const places = new Set(Array.from(allPlaces).filter((place) => !shared.has(place)));
     const placeKeys = new Set(Array.from(places).map(locationTextKey));
-    const productIds = new Set(cityAll.map((product) => product.id));
-    const productByPlace = new Map(cityVisible.filter((product) => product.place).map((product) => [product.place, product]));
+    const productIds = new Set(all.map((product) => product.id));
+    const productByPlace = new Map(visible.filter((product) => product.place).map((product) => [product.place, product]));
 
     // Varianty permanentky (10/15 vstupů, období členství) jsou jeden termín.
     const courseMap = new Map();
-    for (const product of cityVisible) {
-      const key = `${product.title}|${product.place}`;
-      const entry = courseMap.get(key) || { id: product.id, venue: product.venue || product.place || '', when: cleanMeta(product), taken: 0, capacity: 0, interest: !!product.interest_mode };
+    for (const product of visible) {
+      const courseKey = `${product.title}|${product.place}`;
+      const entry = courseMap.get(courseKey) || { id: product.id, venue: product.venue || product.place || '', when: cleanMeta(product), taken: 0, capacity: 0, interest: !!product.interest_mode };
       entry.taken = Math.max(entry.taken, Number(product.capacity_current) || 0);
       entry.capacity = Math.max(entry.capacity, Number(product.capacity_total) || 0);
       entry.interest = entry.interest && !!product.interest_mode;
-      courseMap.set(key, entry);
+      courseMap.set(courseKey, entry);
     }
     const courses = Array.from(courseMap.values());
 
     const participants = (financeData.participants || [])
-      .filter((participant) => places.has(participant.active_course) || (participant.extra_courses || []).some((course) => places.has(course)))
+      .filter((participant) => allPlaces.has(participant.active_course) || (participant.extra_courses || []).some((course) => allPlaces.has(course)))
       .map((participant) => {
-        const place = places.has(participant.active_course) ? participant.active_course : (participant.extra_courses || []).find((course) => places.has(course));
+        const place = allPlaces.has(participant.active_course) ? participant.active_course : (participant.extra_courses || []).find((course) => allPlaces.has(course));
         const product = productByPlace.get(place);
         return {
           id: participant.id,
@@ -11243,13 +11278,14 @@ async function buildRegionLocations({ orgId, financeData, coaches, permissions }
       .sort((a, b) => a.name.localeCompare(b.name, 'cs'));
 
     const coachIds = new Set();
-    for (const product of cityAll) for (const coachId of product.coach_ids || []) coachIds.add(coachId);
-    const cityCoaches = (coaches || [])
-      .filter((coach) => coachIds.has(coach.id) || (coach.places || []).some((place) => places.has(place)))
+    for (const product of all) for (const coachId of product.coach_ids || []) coachIds.add(coachId);
+    const placeCoaches = (coaches || [])
+      .filter((coach) => coachIds.has(coach.id) || (coach.places || []).some((place) => allPlaces.has(place)))
       .map((coach) => ({ id: coach.id, name: coach.name || 'Trenér', photoUrl: coach.profile_photo_url || null }));
 
-    const cityDocuments = documents.filter((document) => productIds.has(document.product_id) || places.has(document.course_place));
-    const cityRatings = ratings.filter((rating) => places.has(rating.place));
+    // Dokument patří k hale svého kroužku; podle zapsaného místa se řadí, jen když kroužek z města není.
+    const placeDocuments = documents.filter((document) => (cityProductIds.has(document.product_id) ? productIds.has(document.product_id) : places.has(document.course_place)));
+    const placeRatings = ratings.filter((rating) => places.has(rating.place));
 
     let finance = null;
     let invoices = { count: 0, total: 0, unpaid: 0, items: [] };
@@ -11280,12 +11316,12 @@ async function buildRegionLocations({ orgId, financeData, coaches, permissions }
       }
       for (const bucket of Object.values(finance)) bucket.net = bucket.income - bucket.coachCost - bucket.rent;
 
-      const cityInvoices = gymInvoices.filter((invoice) => placeKeys.has(locationTextKey(invoice.gym_place)));
+      const placeInvoices = gymInvoices.filter((invoice) => placeKeys.has(locationTextKey(invoice.gym_place)));
       invoices = {
-        count: cityInvoices.length,
-        total: cityInvoices.reduce((sum, invoice) => sum + parseInvoiceAmount(invoice.castka), 0),
-        unpaid: cityInvoices.filter((invoice) => !invoice.zaplaceno).length,
-        items: cityInvoices.map((invoice) => ({
+        count: placeInvoices.length,
+        total: placeInvoices.reduce((sum, invoice) => sum + parseInvoiceAmount(invoice.castka), 0),
+        unpaid: placeInvoices.filter((invoice) => !invoice.zaplaceno).length,
+        items: placeInvoices.map((invoice) => ({
           id: String(invoice.id),
           supplier: invoice.dodavatel || '',
           description: invoice.popis || '',
@@ -11298,7 +11334,7 @@ async function buildRegionLocations({ orgId, financeData, coaches, permissions }
 
       // Stejný soubor může viset u obou variant kroužku — ukaž ho jednou.
       const seenPaths = new Set();
-      for (const product of cityAll) {
+      for (const product of all) {
         for (const contract of contractsByProduct.get(product.id) || []) {
           if (seenPaths.has(contract.path)) continue;
           seenPaths.add(contract.path);
@@ -11307,31 +11343,59 @@ async function buildRegionLocations({ orgId, financeData, coaches, permissions }
       }
     }
 
-    locations.push({
-      key: cityKey,
-      city: String(cityVisible[0].city).trim(),
+    return {
+      key,
+      label,
+      kind,
+      city: String(visible[0].city).trim(),
       lat: pinned.reduce((sum, product) => sum + Number(product.latitude), 0) / pinned.length,
       lng: pinned.reduce((sum, product) => sum + Number(product.longitude), 0) / pinned.length,
+      spots: [],
       interestOnly: courses.every((course) => course.interest),
-      venues: Array.from(new Set(cityVisible.map((product) => String(product.venue || product.place || '').trim()).filter(Boolean))),
+      venues: Array.from(new Set(visible.map((product) => String(product.venue || product.place || '').trim()).filter(Boolean))),
       courses,
-      coaches: cityCoaches,
+      coaches: placeCoaches,
       participants,
       capacity: courses.filter((course) => !course.interest).reduce((sum, course) => sum + course.capacity, 0),
       documents: {
-        signed: cityDocuments.filter((document) => document.status === 'signed').length,
-        missing: cityDocuments.filter((document) => document.status !== 'signed').map((document) => ({ id: document.id, participantName: document.participant_name || '', title: document.title || 'Dokument' })),
+        signed: placeDocuments.filter((document) => document.status === 'signed').length,
+        missing: placeDocuments.filter((document) => document.status !== 'signed').map((document) => ({ id: document.id, participantName: document.participant_name || '', title: document.title || 'Dokument' })),
       },
-      rating: cityRatings.length > 0
-        ? { average: cityRatings.reduce((sum, rating) => sum + Number(rating.rating || 0), 0) / cityRatings.length, count: cityRatings.length }
+      rating: placeRatings.length > 0
+        ? { average: placeRatings.reduce((sum, rating) => sum + Number(rating.rating || 0), 0) / placeRatings.length, count: placeRatings.length }
         : null,
       finance,
       invoices,
       contracts,
-    });
+    };
+  };
+
+  const byLabel = (a, b) => a.label.localeCompare(b.label, 'cs');
+  const cityKeys = Array.from(new Set(visibleCourses.map((product) => locationTextKey(product.city))));
+  const locations = [];
+  let missingPinCount = 0;
+
+  for (const cityKey of cityKeys) {
+    const cityAll = allCourses.filter((product) => locationTextKey(product.city) === cityKey);
+    const cityProductIds = new Set(cityAll.map((product) => product.id));
+    const halls = groupCoursesByHall(cityAll);
+    const visibleHalls = halls.filter((hall) => hall.some(isVisible));
+    const pinnedHalls = visibleHalls.filter((hall) => hall.some((product) => isVisible(product) && hasMapPin(product)));
+    missingPinCount += visibleHalls.length - pinnedHalls.length;
+    if (pinnedHalls.length === 0) continue;
+
+    const city = describePlace({ key: cityKey, label: String(cityAll.find(isVisible).city).trim(), kind: 'city', all: cityAll, shared: new Set(), cityProductIds });
+    if (pinnedHalls.length > 1) {
+      const hallPlaces = halls.flatMap((hall) => Array.from(placesOf(hall)));
+      const shared = new Set(hallPlaces.filter((place, index) => hallPlaces.indexOf(place) !== index));
+      city.spots = pinnedHalls
+        .map((hall) => describePlace({ key: `${cityKey}|${hall[0].id}`, label: hallNameOf(hall.find(isVisible)), kind: 'venue', all: hall, shared, cityProductIds }))
+        .sort(byLabel);
+    }
+    locations.push(city);
   }
 
-  return { locations: locations.sort((a, b) => a.city.localeCompare(b.city, 'cs')), missingPinCount };
+  return { locations: locations.sort(byLabel), missingPinCount };
 }
 
 // ─── Zprávy od koordinátora rodičům a trenérům v jeho kraji ─────────────────
