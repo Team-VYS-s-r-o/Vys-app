@@ -73,9 +73,11 @@ const PIN_CSS = `
 .vp__city { font-size: 13px; font-weight: 800; }
 /* Sbalený řádek s tělocvičnou nesmí pilulku roztahovat ani do šířky — proto i max-width: 0. */
 .vp__sub { max-height: 0; max-width: 0; opacity: 0; overflow: hidden; font-size: 11px; font-weight: 700; color: rgba(23,18,32,0.6); transition: max-height 0.25s cubic-bezier(0.22, 1, 0.36, 1), max-width 0.25s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.2s ease, margin-top 0.25s ease; }
-.vp:hover .vp__body { transform: scale(1.05); box-shadow: 0 14px 30px rgba(23,18,32,0.26), 0 0 0 1px rgba(139,29,255,0.25); }
-.vp:hover .vp__sub, .vp.is-active .vp__sub { max-height: 16px; max-width: 280px; opacity: 1; margin-top: 2px; }
-.vp:hover, .vp.is-active { z-index: 5; }
+/* data-quiet (card-row.tsx): stránka dojela ke kartám a myš pořád stojí, kde se kliklo. Města, která pod ní projela, se samy neotevřou — kliknout na ně ale jde vždycky, proto tu není pointer-events. */
+.vp:hover:not([data-quiet] *) .vp__body { transform: scale(1.05); box-shadow: 0 14px 30px rgba(23,18,32,0.26), 0 0 0 1px rgba(139,29,255,0.25); }
+.vp:hover:not([data-quiet] *) .vp__sub { max-height: 16px; max-width: 280px; opacity: 1; margin-top: 2px; }
+.vp.is-active .vp__sub { max-height: 16px; max-width: 280px; opacity: 1; margin-top: 2px; }
+.vp:hover:not([data-quiet] *), .vp.is-active { z-index: 5; }
 .vp.is-active .vp__body { background: #171220; color: #fff; box-shadow: 0 14px 34px rgba(23,18,32,0.34); }
 .vp.is-active .vp__sub { color: rgba(255,255,255,0.7); }
 .vp.is-active .vp__count { animation: vp-pulse 1.8s ease-out infinite; }
@@ -110,13 +112,15 @@ function escapeHtml(value: string) {
 
 type MapLocation = { city: string; venue: string; latitude?: number; longitude?: number; /** Kroužek zatím jen sbírá zájemce. */ interest?: boolean };
 
-export function CourseLocationsMap({ locations, onCityPick, activeCity }: { locations: MapLocation[]; onCityPick?: (cityKey: string) => void; /** Vybrané město — jeho špendlík zůstane tmavý a rozbalený. */ activeCity?: string | null }) {
+export function CourseLocationsMap({ locations, onCityPick, onCityHover, activeCity }: { locations: MapLocation[]; onCityPick?: (cityKey: string) => void; /** Myš nad špendlíkem — karta města si může předem stáhnout fotku. */ onCityHover?: (cityKey: string) => void; /** Vybrané město — jeho špendlík zůstane tmavý a rozbalený. */ activeCity?: string | null }) {
   const containerRef = useRef<HTMLDivElement>(null);
   const wrapperRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<LeafletMap | null>(null);
   const homeRef = useRef<(() => void) | null>(null);
   const pickRef = useRef(onCityPick);
   pickRef.current = onCityPick;
+  const hoverRef = useRef(onCityHover);
+  hoverRef.current = onCityHover;
   // Zvýraznění řídí rodič přes `activeCity` — po kliknutí se sekce překreslí a
   // třída přidaná jen v obsluze kliknutí by se ztratila.
   const pinElementsRef = useRef(new Map<string, HTMLElement>());
@@ -149,6 +153,7 @@ export function CourseLocationsMap({ locations, onCityPick, activeCity }: { loca
     let cancelled = false;
     let detachWheel: (() => void) | null = null;
     let settleTimer: ReturnType<typeof setTimeout> | null = null;
+    let zoomTimer: ReturnType<typeof setTimeout> | null = null;
     let resizeObserver: ResizeObserver | null = null;
 
     (async () => {
@@ -236,7 +241,15 @@ export function CourseLocationsMap({ locations, onCityPick, activeCity }: { loca
           html: `<div class="vp vp--${dir}${pin.interestOnly ? ' is-interest' : ''}" data-city="${escapeHtml(pin.key)}" style="--d:${120 + index * 70}ms"><div class="vp__in"><div class="vp__body">${pin.interestOnly ? '<span class="vp__count">?</span>' : `<span class="vp__logo"><img src="/vys-logo-pin.webp" alt="" width="28" height="28" decoding="async" />${pin.count > 1 ? `<span class="vp__badge">${pin.count}</span>` : ''}</span>`}<span class="vp__text"><span class="vp__city">${escapeHtml(pin.city)}</span><span class="vp__sub">${escapeHtml(sub)}</span></span></div></div></div>`,
         });
         const marker = L.marker([point.lat, point.lng], { icon, title: `${pin.city} — ${sub}`, riseOnHover: true }).addTo(map);
-        marker.on('click', () => pickRef.current?.(pin.key));
+        marker.on('click', () => {
+          // Dvojklik na město nesmí mapu přiblížit — ostatní města by vyjela z výřezu.
+          // Do volné mapy dvojklik přibližuje dál.
+          map.doubleClickZoom.disable();
+          if (zoomTimer) clearTimeout(zoomTimer);
+          zoomTimer = setTimeout(() => map.doubleClickZoom.enable(), 700);
+          pickRef.current?.(pin.key);
+        });
+        marker.on('mouseover', () => hoverRef.current?.(pin.key));
       });
 
       // Na úzkém displeji menší odsazení, jinak se celá ČR nevejde
@@ -291,6 +304,7 @@ export function CourseLocationsMap({ locations, onCityPick, activeCity }: { loca
       cancelled = true;
       detachWheel?.();
       if (settleTimer) clearTimeout(settleTimer);
+      if (zoomTimer) clearTimeout(zoomTimer);
       resizeObserver?.disconnect();
       pinElementsRef.current.clear();
       mapRef.current?.remove();

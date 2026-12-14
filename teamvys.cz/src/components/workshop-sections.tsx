@@ -1,6 +1,6 @@
 'use client';
 
-import { motion } from 'framer-motion';
+import { motion, useMotionValue, useTransform } from 'framer-motion';
 import { Play } from 'lucide-react';
 import type { ReactNode } from 'react';
 
@@ -18,15 +18,21 @@ const EASE = [0.22, 1, 0.36, 1] as const;
 /** Karta se otočí: z jedné strany video, z druhé totéž naživo v tělocvičně. */
 function SceneLive() {
   const loop = { duration: 6, repeat: Infinity };
+  // Odvrácenou stranu schovává průhlednost, přepnutá přesně na hraně karty. Samotné
+  // backface-visibility nestačí: Safari ukazovalo rub zrcadlově přes stranu s videem.
+  const turn = useMotionValue(0);
+  const live = useTransform(turn, (deg) => (deg > 90 && deg < 270 ? 1 : 0));
+  const video = useTransform(live, (shown) => 1 - shown);
   return (
     <div className="w-full max-w-[340px] [perspective:1100px]">
       <motion.div
         className="relative aspect-[16/10] w-full [transform-style:preserve-3d]"
+        style={{ rotateY: turn }}
         animate={{ rotateY: [0, 0, 180, 180, 360] }}
         transition={{ ...loop, times: [0, 0.34, 0.46, 0.88, 1], ease: 'easeInOut' }}
       >
         {/* video */}
-        <div className="absolute inset-0 overflow-hidden rounded-3xl border border-white/15 bg-gradient-to-br from-[#2a1650] to-[#0f0a1c] [backface-visibility:hidden]">
+        <motion.div style={{ opacity: video }} className="absolute inset-0 overflow-hidden rounded-3xl border border-white/15 bg-gradient-to-br from-[#2a1650] to-[#0f0a1c] [backface-visibility:hidden]">
           <span className="absolute left-4 top-4 rounded-full bg-white/15 px-3 py-1 text-xs font-black text-white">Video</span>
           <span className="absolute left-1/2 top-1/2 flex h-16 w-16 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full bg-white text-[#0B0B10]">
             <Play size={26} className="translate-x-0.5 fill-current" />
@@ -34,9 +40,9 @@ function SceneLive() {
           <div className="absolute inset-x-4 bottom-4 h-1.5 overflow-hidden rounded-full bg-white/20">
             <motion.div className="h-full origin-left rounded-full bg-[#F12BB3]" animate={{ scaleX: [0, 0.75, 0.75, 0] }} transition={{ ...loop, times: [0, 0.34, 0.95, 1], ease: 'linear' }} />
           </div>
-        </div>
+        </motion.div>
         {/* naživo */}
-        <div className="absolute inset-0 overflow-hidden rounded-3xl bg-gradient-to-br from-brand-purple to-[#F12BB3] [backface-visibility:hidden] [transform:rotateY(180deg)]">
+        <motion.div style={{ opacity: live }} className="absolute inset-0 overflow-hidden rounded-3xl bg-gradient-to-br from-brand-purple to-[#F12BB3] [backface-visibility:hidden] [transform:rotateY(180deg)]">
           <span className="absolute left-4 top-4 inline-flex items-center gap-2 rounded-full bg-white px-3 py-1 text-xs font-black text-[#0B0B10]">
             <span className="relative flex h-2 w-2">
               <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-red-500 opacity-70" />
@@ -45,7 +51,7 @@ function SceneLive() {
             Naživo
           </span>
           <p className="absolute inset-x-5 bottom-5 text-3xl font-black leading-none tracking-tight text-white">V tělocvičně, vedle tebe</p>
-        </div>
+        </motion.div>
       </motion.div>
     </div>
   );

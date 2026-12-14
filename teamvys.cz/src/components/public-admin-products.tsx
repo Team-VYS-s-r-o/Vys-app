@@ -5,9 +5,10 @@ import { trackEvent } from '@/components/analytics';
 import { ArrowLeft, ArrowRight, CalendarDays, CheckCircle2, ChevronDown, ChevronsLeft, ChevronsRight, Clock, CreditCard, MapPin, ScanLine, Search, Users, X , Smile } from 'lucide-react';
 import Image from 'next/image';
 import Link from 'next/link';
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 
 import { Reveal } from '@/components/animated/reveal';
+import { CardRow, LiftCard, useCityPick } from '@/components/card-row';
 import { FreeLessonTicket } from '@/components/free-lesson-ticket';
 import { CourseLocationsMap, normalizeCity } from '@/components/course-locations-map';
 import { useAdminCreatedProducts } from '@/lib/admin-created-products';
@@ -368,34 +369,27 @@ export function AdminCreatedCourseCards({ startDelay = 0 }: { startDelay?: numbe
 
 export function PublicCourseCatalog() {
   const { products, loading, error } = useAdminCreatedProducts();
-  const courses = publicProductsByType(products, 'Krouzek');
-  const courseGroups = groupCoursesByVenue(courses);
-  const carouselRef = useRef<HTMLDivElement>(null);
-  const [cityFocus, setCityFocus] = useState<string | null>(null);
-
-  useEffect(() => {
-    if (!cityFocus) return;
-    const timer = setTimeout(() => setCityFocus(null), 2600);
-    return () => clearTimeout(timer);
-  }, [cityFocus]);
-
-  const handleCityPick = (cityKey: string) => {
-    setCityFocus(cityKey);
-    const carousel = carouselRef.current;
-    const target = carousel?.querySelector<HTMLElement>(`[data-city="${cityKey}"]`);
-    if (!carousel || !target) return;
-    carousel.scrollTo({ left: target.offsetLeft - (carousel.clientWidth - target.clientWidth) / 2, behavior: 'smooth' });
-    window.scrollTo({ top: carousel.getBoundingClientRect().top + window.scrollY - 96, behavior: 'smooth' });
-  };
+  // Drží se v paměti: výběr města pak překreslí jen karty, kterých se týká, ne celou nabídku.
+  const { courses, courseGroups, locations } = useMemo(() => {
+    const list = publicProductsByType(products, 'Krouzek');
+    const groups = groupCoursesByVenue(list);
+    return {
+      courses: list,
+      courseGroups: groups,
+      locations: groups.map((group) => ({ city: group[0].city, venue: group[0].venue, latitude: group[0].latitude, longitude: group[0].longitude, interest: group.every((item) => item.interestMode) })),
+    };
+  }, [products]);
+  const areaRef = useRef<HTMLElement>(null);
+  const { focus, pick, warm } = useCityPick(areaRef);
 
   return (
-    <section className="w-full py-6 md:py-10">
+    <section ref={areaRef} className="group/pick w-full py-6 md:py-10">
       <FreeLessonTicket />
 
       {/* Mapa jde první — rodič nejdřív najde své město, klik na něj sjede na kartu. */}
       {courseGroups.length > 0 ? (
         <Reveal>
-          <CourseLocationsMap locations={courseGroups.map((group) => ({ city: group[0].city, venue: group[0].venue, latitude: group[0].latitude, longitude: group[0].longitude, interest: group.every((item) => item.interestMode) }))} onCityPick={handleCityPick} activeCity={cityFocus} />
+          <CourseLocationsMap locations={locations} onCityPick={pick} onCityHover={warm} activeCity={focus?.city ?? null} />
         </Reveal>
       ) : null}
 
@@ -414,19 +408,26 @@ export function PublicCourseCatalog() {
       ) : null}
 
       {courseGroups.length > 0 ? (
-        <div ref={carouselRef} className="mt-4 flex snap-x snap-mandatory items-stretch gap-4 overflow-x-auto overscroll-x-contain scroll-smooth pb-4 pt-2 touch-pan-x sm:gap-5 [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-          {courseGroups.map((group, index) => (
-            <div
-              key={group[0].id}
-              data-city={normalizeCity(group[0].city)}
-              className={`w-[91%] shrink-0 snap-center rounded-[30px] transition-shadow duration-500 [scroll-snap-stop:always] sm:w-[47%] xl:w-[31.5%] ${
-                cityFocus === normalizeCity(group[0].city) ? 'ring-2 ring-brand-purple shadow-[0_0_30px_rgba(139,29,255,0.35)]' : ''
-              }`}
-            >
-              <CoursePublicCard products={group} delay={index * 55} />
-            </div>
-          ))}
-        </div>
+        <CardRow align="stretch">
+          {courseGroups.map((group, index) => {
+            const city = normalizeCity(group[0].city);
+            const state = !focus?.landed ? 'rest' : focus.city === city ? 'picked' : 'aside';
+            return (
+              <div
+                key={group[0].id}
+                data-city={city}
+                // Zvednutá karta leží nad sousedy; dolů mezi ně se vrátí, až dosedne.
+                className={`relative w-[91%] shrink-0 snap-center [scroll-snap-stop:always] sm:w-[47%] xl:w-[31.5%] ${state === 'picked' ? 'z-10' : 'z-0 [transition:z-index_0s_500ms]'}`}
+              >
+                <div data-slide className="h-full">
+                  <LiftCard state={state}>
+                    <CoursePublicCard products={group} delay={index * 55} picked={state === 'picked'} />
+                  </LiftCard>
+                </div>
+              </div>
+            );
+          })}
+        </CardRow>
       ) : null}
 
     </section>
@@ -462,13 +463,13 @@ export function PublicCampCatalog() {
       ) : null}
 
       {camps.length > 0 ? (
-        <div className="mt-4 flex snap-x snap-mandatory items-start gap-4 overflow-x-auto overscroll-x-contain scroll-smooth pb-4 pt-2 touch-pan-x sm:gap-5 [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+        <CardRow align="start">
           {camps.map((camp) => (
             <div key={camp.id} className="w-[92%] shrink-0 snap-center [scroll-snap-stop:always] sm:w-[70%] lg:w-[55%]">
               <CampPublicCard product={camp} coaches={coachesForIds(camp.coachIds ?? [])} />
             </div>
           ))}
-        </div>
+        </CardRow>
       ) : null}
     </section>
   );
@@ -570,8 +571,8 @@ export function CourseCatalogSkeleton() {
       </div>
       {/* řádek „Potáhni prstem pro další lokality" — drží stejný odstup jako ostrá stránka */}
       <SkeletonBlock className="mx-auto mt-6 h-4 w-64" />
-      <div className="mt-[25px] flex items-stretch gap-4 overflow-hidden pb-4 pt-2 sm:gap-5">
-        {[0, 1, 2].map((index) => (
+      <div className="-mx-4 -mb-16 -mt-[15px] flex items-stretch gap-4 overflow-hidden px-4 pb-20 pt-12 sm:gap-5 md:-mx-6 md:px-6 lg:-mx-8 lg:px-8">
+        {[0, 1, 2, 3].map((index) => (
           <div key={index} className="w-[91%] shrink-0 sm:w-[47%] xl:w-[31.5%]">
             <CourseCardSkeleton />
           </div>
@@ -1019,7 +1020,10 @@ function WorkshopPublicCard({ product, coaches = [] }: { product: ParentProduct;
   );
 }
 
-function CoursePublicCard({ products, delay }: { products: ParentProduct[]; delay: number }) {
+/** Šířka karty v pásu kroužků — bez ní by prohlížeč stahoval fotky přes půl obrazovky. */
+const COURSE_PHOTO_SIZES = '(max-width: 639px) 91vw, (max-width: 1279px) 47vw, 360px';
+
+const CoursePublicCard = memo(function CoursePublicCard({ products, delay, picked = false }: { products: ParentProduct[]; delay: number; /** Vybraná na mapě — štítek města ztmavne stejně jako její špendlík. */ picked?: boolean }) {
   void delay;
   const product = products[0];
   const merged = products.length > 1;
@@ -1032,26 +1036,31 @@ function CoursePublicCard({ products, delay }: { products: ParentProduct[]; dela
   // Zájmový formulář se vyplňuje na „zadní straně" karty — karta se otočí, nenatahuje se.
   const [flipped, setFlipped] = useState(false);
   const [interestDone, setInterestDone] = useState(false);
+  // Fotka se rozsvítí, až je stažená — do té doby zůstává čistá plocha, ne šedá šmouha.
+  const [photoReady, setPhotoReady] = useState(false);
 
   const card = (
     <div className={`flex h-full flex-col overflow-hidden rounded-[30px] shadow-brand-soft ${interestMode ? 'border-2 border-amber-400/80 bg-amber-50/70' : 'border border-brand-purple/12 bg-white'}`}>
-      <div className="group/photo relative h-[210px] shrink-0 overflow-hidden bg-brand-paper">
-        <ProductImage src={product.heroImage} alt={product.venue} className="h-full w-full object-cover transition-transform duration-700 group-hover/photo:scale-[1.04]" />
-        {(() => {
-          // Po najetí myší se kruhem odkryje vnitřek tělocvičny — první fotka
-          // z galerie, která není venkovní hero. Bez nahraného interiéru se nic neděje.
-          const interior = products.flatMap((item) => item.gallery).find((src) => src && src !== product.heroImage);
-          if (!interior) return null;
-          return (
-            <ProductImage
-              src={interior}
-              alt={`Tělocvična — ${product.venue}`}
-              className="absolute inset-0 h-full w-full object-cover [clip-path:circle(0%_at_82%_78%)] transition-[clip-path] duration-700 ease-[cubic-bezier(0.22,1,0.36,1)] group-hover/photo:[clip-path:circle(135%_at_82%_78%)]"
-            />
-          );
-        })()}
-        <div aria-hidden className="pointer-events-none absolute inset-0 bg-[linear-gradient(to_bottom,rgba(23,18,32,0)_48%,rgba(23,18,32,0.44)_100%)]" />
-        <span className="absolute left-3 top-3 rounded-[16px] bg-white px-3 py-2 text-xs font-black uppercase text-brand-ink shadow-brand-soft">{product.city}</span>
+      <div className="group/photo relative h-[210px] shrink-0 overflow-hidden bg-brand-paper group-data-[quiet]/pick:pointer-events-none">
+        <div className={`absolute inset-0 transition-opacity duration-300 ${photoReady ? '' : 'opacity-0'}`}>
+          <ProductImage src={product.heroImage} alt={product.venue} sizes={COURSE_PHOTO_SIZES} onReady={() => setPhotoReady(true)} className="h-full w-full object-cover transition-transform duration-700 group-hover/photo:scale-[1.04]" />
+          {(() => {
+            // Po najetí myší se kruhem odkryje vnitřek tělocvičny — první fotka
+            // z galerie, která není venkovní hero. Bez nahraného interiéru se nic neděje.
+            const interior = products.flatMap((item) => item.gallery).find((src) => src && src !== product.heroImage);
+            if (!interior) return null;
+            return (
+              <ProductImage
+                src={interior}
+                alt={`Tělocvična — ${product.venue}`}
+                sizes={COURSE_PHOTO_SIZES}
+                className="absolute inset-0 h-full w-full object-cover [clip-path:circle(0%_at_82%_78%)] transition-[clip-path] duration-700 ease-[cubic-bezier(0.22,1,0.36,1)] group-hover/photo:[clip-path:circle(135%_at_82%_78%)]"
+              />
+            );
+          })()}
+          <div aria-hidden className="pointer-events-none absolute inset-0 bg-[linear-gradient(to_bottom,rgba(23,18,32,0)_48%,rgba(23,18,32,0.44)_100%)]" />
+        </div>
+        <span className={`absolute left-3 top-3 rounded-[16px] px-3 py-2 text-xs font-black uppercase shadow-brand-soft transition-colors duration-300 ${picked ? 'bg-brand-ink text-white' : 'bg-white text-brand-ink'}`}>{product.city}</span>
         {interestMode ? (
           <span className="absolute right-3 top-3 rounded-[16px] bg-amber-400 px-3 py-2 text-xs font-black uppercase text-brand-ink shadow-brand-soft">Sbíráme zájem</span>
         ) : null}
@@ -1139,13 +1148,18 @@ function CoursePublicCard({ products, delay }: { products: ParentProduct[]; dela
 
   if (!interestMode) return card;
 
+  // Samotné backface-visibility v Safari nestačí: rub s vlastním posouváním je vidět
+  // zrcadlově přes líc. Odvrácená strana se proto skryje úplně — přesně ve chvíli,
+  // kdy je karta při otáčení hranou (polovina otočení je při téhle křivce za 85 ms).
+  const side = '[backface-visibility:hidden] [-webkit-backface-visibility:hidden] [transition:visibility_0s_linear_85ms]';
+
   return (
     <div className="h-full [perspective:1600px]">
       <div
         className={`relative h-full transition-transform duration-[650ms] ease-[cubic-bezier(0.22,1,0.36,1)] [transform-style:preserve-3d] ${flipped ? '[transform:rotateY(180deg)]' : ''}`}
       >
-        <div className="h-full [backface-visibility:hidden] [-webkit-backface-visibility:hidden]">{card}</div>
-        <div className="absolute inset-0 overflow-auto rounded-[30px] border-2 border-amber-400/80 bg-amber-50 shadow-brand-soft [backface-visibility:hidden] [-webkit-backface-visibility:hidden] [transform:rotateY(180deg)]">
+        <div className={`h-full ${side} ${flipped ? 'invisible' : 'visible'}`}>{card}</div>
+        <div className={`absolute inset-0 overflow-auto rounded-[30px] border-2 border-amber-400/80 bg-amber-50 shadow-brand-soft [transform:rotateY(180deg)] ${side} ${flipped ? 'visible' : 'invisible'}`}>
           <div className="flex min-h-full flex-col p-5">
             <div className="flex items-start justify-between gap-3">
               <div>
@@ -1175,7 +1189,7 @@ function CoursePublicCard({ products, delay }: { products: ParentProduct[]; dela
       </div>
     </div>
   );
-}
+});
 
 function CourseInterestForm({ productId, onDone }: { productId: string; onDone?: () => void }) {
   const [firstName, setFirstName] = useState('');
@@ -1240,12 +1254,12 @@ function CourseInterestForm({ productId, onDone }: { productId: string; onDone?:
 // při doscrollování. Cokoli jiného (cizí doména, data: URL) zůstává obyčejné <img>.
 const OPTIMIZABLE_IMAGE = /^(\/(?!\/)|https:\/\/[a-z0-9-]+\.supabase\.co\/|https:\/\/server-psi-ochre-40\.vercel\.app\/)/i;
 
-function ProductImage({ src, alt, className, sizes = '(max-width: 768px) 100vw, 50vw' }: { src: string; alt: string; className: string; sizes?: string }) {
+function ProductImage({ src, alt, className, sizes = '(max-width: 768px) 100vw, 50vw', onReady }: { src: string; alt: string; className: string; sizes?: string; /** Fotka je stažená, nebo se stáhnout nedá. */ onReady?: () => void }) {
   if (!src) return null;
   if (!OPTIMIZABLE_IMAGE.test(src) || /\.svg(\?|$)/i.test(src)) {
-    return <img src={src} alt={alt} className={className} loading="lazy" decoding="async" />;
+    return <img src={src} alt={alt} className={className} loading="lazy" decoding="async" onLoad={onReady} onError={onReady} />;
   }
-  return <Image src={src} alt={alt} width={1200} height={800} sizes={sizes} className={className} />;
+  return <Image src={src} alt={alt} width={1200} height={800} sizes={sizes} className={className} onLoad={onReady} onError={onReady} />;
 }
 
 function CoachCompact({ name, photoUrl }: { name: string; photoUrl: string }) {
