@@ -521,6 +521,25 @@ kartičky. `teamvys_update_nfc_settings()` / `teamvys_update_org_name()` — zá
     `readStoredSessionUserId()` hned a bez sítě. **Kdo potřebuje vědět „je přihlášený?", volá `resolveSessionUserId()` nebo
     `useAuth()`, ne holé `getSession()`.** Obnova tokenu v telefonu běží jen na popředí (`AppState` v `lib/supabase.ts`).
 
+33. **Roli admin dává jen pozvánka v `admin_account_invites`, nikdy metadata registrace** (migrace
+    `20261214230000_admin_role_only_with_invite.sql`). Do 14. 12. 2026 stačilo poslat veřejným anon klíčem
+    `signUp` s `data: { role: 'admin' }` a účet byl admin Team VYS (nebo klubu z `data.org_id`): trigger na `auth.users`
+    (`teamvys_sync_auth_user_profile`) věřil metadatům a `teamvys_protect_app_profile_role` kontroloval pozvánku jen
+    s `auth.uid()`, které při registraci není. Zneužití v datech není (3 admini, všichni Davidovi). Teď:
+    - registrace s `role: 'admin'` bez pozvánky = `parent`; s pozvánkou admin **v organizaci z pozvánky**, ne z metadat;
+    - pozvánka se páruje na e-mail účtu v `auth.users`, ne na `app_profiles.email` (ten si klient napíše sám);
+    - pozvánka je jednorázová: po použití (`used_at`) ji nezíská nikdo další, ani po smazání účtu. Stará
+      `admin@teamvys.cz` je tím zavřená;
+    - `INSERT` admina bez pozvánky skončí jako `parent` **i ze SQL editoru a ze serveru**. Povýšit jde jen `UPDATE`
+      bez JWT (service role, SQL) — tak to dělá `provisionOrganization`: účet z registrace klubu vznikne jako `parent`
+      a adminem se stane až po zaplacení nebo pozvánce;
+    - `coach` a `coordinator` si při registraci zvolit jde (appka to nabízí), druhou pojistkou je
+      `coach_profiles.approval_status` a řádek v `coordinator_profiles`. **Nová oprávnění proto nikdy nevázat jen na
+      `app_profiles.role`** u těchhle dvou rolí.
+    Potvrzení e-mailu je v Supabase vypnuté (`mailer_autoconfirm: true`), takže e-mail u účtu není důkaz, že ho člověk
+    vlastní: pozvánku na ještě nezaregistrovaný e-mail získá ten, kdo se s ním zaregistruje první. Zkouška triggeru
+    bez dat na produkci: `do $$ … insert into auth.users … raise exception … $$` (výjimka vše vrátí zpět).
+
 ## 7. Deploy — rychlá tabulka
 
 | Co | Příkaz | Vercel projekt |
