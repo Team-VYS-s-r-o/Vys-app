@@ -44,6 +44,8 @@ const LABEL_DIR: Record<string, PinDir> = {
 // Po najetí myší se pilulka zvedne a rozbalí řádek s tělocvičnou.
 const PIN_CSS = `
 .vys-web-map .leaflet-tile-pane { filter: saturate(0.55) contrast(0.96) brightness(1.04); }
+/* Mezi celými stupni přiblížení leží hrany dlaždic na zlomcích bodu a na švech svítily bílé čáry. Průhledný obrys je srovná. */
+.vys-web-map .leaflet-tile { outline: 1px solid transparent; }
 .vys-web-map.leaflet-container { background: #F4F1FA; font-family: inherit; }
 .vp-anchor { background: none; border: 0; }
 .vp { position: absolute; left: 0; top: 0; cursor: pointer; }
@@ -264,7 +266,17 @@ export function CourseLocationsMap({ locations, onCityPick, onCityHover, activeC
       // Leaflet vloží ikony do stránky až s prvním nastavením výřezu (fitBounds výš),
       // dřív ještě neexistují — proto se prvky špendlíků sbírají až tady.
       containerRef.current.querySelectorAll<HTMLElement>('.vp[data-city]').forEach((element) => {
-        if (element.dataset.city) pinElements.set(element.dataset.city, element);
+        const city = element.dataset.city;
+        if (!city) return;
+        pinElements.set(city, element);
+        // Leaflet pustí na město tabulátor, ale Enter na něm neudělá nic. Stisk nesmí dál na
+        // stránku: ta při každé klávese zastaví dojezd ke kartě, i ten, který právě spustil.
+        element.closest<HTMLElement>('.vp-anchor')?.addEventListener('keydown', (event) => {
+          if (event.key !== 'Enter' && event.key !== ' ') return;
+          event.preventDefault();
+          event.stopPropagation();
+          if (!event.repeat) pickRef.current?.(city);
+        });
       });
       applyActive();
       // Mapa jen pro ČR a blízké okolí — nejde odjet ani odzoomovat na celý svět
