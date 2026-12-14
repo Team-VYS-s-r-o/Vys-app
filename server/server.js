@@ -17084,7 +17084,7 @@ app.post('/api/chat/conversations/:id/messages', asyncRoute(async (request, resp
   // Push protistraně (best-effort; e-mail se neposílá). Text zprávy je rovnou
   // v oznámení, takže ho přečte i člověk se starší verzí appky bez chatu.
   const preview = body.replace(/\s+/g, ' ').slice(0, 160);
-  // Klepnutí na oznámení otevře v appce rovnou tuhle konverzaci (lib/push.ts v appce).
+  // Klepnutí na oznámení otevře v appce rovnou tuhle konverzaci (components/chat/chat-launcher.tsx).
   const pushData = { type: 'chat', conversationId: conversation.id };
   try {
     if (actor.role === 'parent') {
