@@ -187,6 +187,10 @@ podle `invoices.gym_place`. Finance, smlouvy a faktury jen s oprávněním `fina
 Blízká města se na mapě sama rozestoupí (`spreadPins`). Stejná mapa pro admina
 je v aplikacevys.cz (`locations-overview-map.tsx`), ta si data skládá v prohlížeči.
 
+**Mapa kroužků v adminu:** výřez podle míst klubu (klub jen z Prahy vidí Prahu), město s víc halami se po přiblížení
+rozpadne na haly (`LocationOverview.spots`, skládá `buildLocationOverviews`). Rozložení bublin = čistý výpočet
+`src/components/admin/map-pin-layout.ts`. Nájem hal rozepisuje po kroužcích `buildLocationFinance` (`actualRentByCourse`).
+
 **Barvy koordinátorů na mapě:** kolečko špendlíku nese barvu koordinátora, kterému město patří (podle `products.region`);
 město bez koordinátora je černé. Barvy žijí v `organizations.feature_flags.coordinator_colors` (`{ <id>: '#RRGGBB' }`),
 bez uložené barvy se bere paleta podle pořadí založení. `GET /api/admin/coordinators/colors` (lehký seznam pro mapu),
