@@ -740,8 +740,20 @@ a vrátí odkaz na formulář u Stripu. Stav: `GET /api/orgs/connect/status`. Do
   Když něco chybí, rodič dostane obecnou hlášku a super adminovi přijde e-mail s názvem oprávnění
   (`notifyPlatformStripeProblem`, nejvýš jednou za 12 h). **Naostro to k 14. 12. nikdo nevyzkoušel** —
   živý zkušební účet s plným dashboardem nejde přes API smazat.
-- Jen pro Team VYS zůstává: výplaty trenérům přes Stripe (`requirePayoutStripe`), Meta pixel/CAPI,
-  sourozenecká sleva, dárkové poukazy.
+- Jen pro Team VYS zůstává: Meta pixel/CAPI, sourozenecká sleva, dárkové poukazy.
+
+**Výplaty trenérům klubu jdou z jeho Stripu, ne přes Team VYS (David, 14. 12. 2026).** U Team VYS je
+platformou jeho vlastní účet a trenéři jsou jeho podúčty; klub to má stejně na svém účtu. Stripe platformě
+nedovolí sáhnout na zůstatek připojeného účtu, kde za ztráty ručí Stripe (account debits jsou jen pro účty,
+za které ručí platforma; „Pay with Stripe balance“ smí jen na předplatné), takže server u výplat vystupuje
+přímo jako klub — **jeho vlastním klíčem**. Klub proto musí: (1) ve svém Stripu zapnout Connect,
+(2) v adminu vložit tajný klíč (Nastavení → Výplaty trenérům, `org-trainer-payouts-card.tsx`),
+(3) nechat peníze ležet na Stripu (ruční výplaty na banku nebo minimální zůstatek).
+Klíč je v `org_payout_stripe_keys` (RLS bez policy, jen service role), klient dostane jen poslední 4 znaky.
+`requirePayoutStripe(orgId)`: Team VYS → platformní `stripe`, klub → klient z jeho klíče (409, když chybí).
+Chyby ze Stripu klubu nesou příznak `clubPayoutStripe` a obsluha chyb je přeloží (málo peněz, neplatný klíč,
+chybí oprávnění) místo hlášky „potíž na naší straně“. Endpointy: `GET/PUT/DELETE /api/orgs/payout-stripe`.
+Poplatky Connectu za účty trenérů platí Stripu klub. Naostro nevyzkoušeno.
 
 **E-maily klubu:** `GET/PUT /api/orgs/email-settings`, `POST /api/orgs/email-settings/test` (zkouška jde jen
 přihlášenému správci). Karta `org-email-settings-card.tsx` v Nastavení. Odesílá se dál z naší adresy;

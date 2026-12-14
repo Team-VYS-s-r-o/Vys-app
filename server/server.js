@@ -321,14 +321,109 @@ async function requireOrgStripe(orgId, orgName) {
   return client;
 }
 
-// Výplaty trenérům jdou ze zůstatku platformního Stripu. Připojený účet klubu
-// dalším lidem peníze posílat neumí, proto je to zatím jen pro Team VYS.
+// Výplaty trenérům jdou vždy ze Stripu toho, kdo trenéry platí — nikdy přes Team VYS.
+// Team VYS → platformní Stripe (jeho účet je platforma, trenéři jsou jeho podúčty).
+// Klub → jeho vlastní Stripe účet se zapnutým Connectem. Stripe nedovolí platformě
+// sáhnout na zůstatek připojeného účtu klubu, proto tu server vystupuje přímo jako klub:
+// jeho klíčem z tabulky org_payout_stripe_keys, kam klient nevidí.
+const orgPayoutClients = new Map(); // orgId → { client, expiresAt }
+const ORG_PAYOUT_CACHE_TTL_MS = 60 * 1000;
+
+// Chyby ze Stripu klubu označíme, aby je obsluha chyb nepletla s potíží na naší straně.
+function tagClubStripeErrors(target) {
+  return new Proxy(target, {
+    get(obj, prop) {
+      const value = obj[prop];
+      if (typeof value === 'function') {
+        return (...args) => {
+          const result = value.apply(obj, args);
+          if (result && typeof result.catch === 'function') {
+            return result.catch((error) => {
+              if (error && typeof error === 'object') error.clubPayoutStripe = true;
+              throw error;
+            });
+          }
+          return result;
+        };
+      }
+      if (value && typeof value === 'object') return tagClubStripeErrors(value);
+      return value;
+    },
+  });
+}
+
+async function orgPayoutKeyRow(orgId) {
+  const { data, error } = await supabase
+    .from('org_payout_stripe_keys')
+    .select('org_id,secret_key,key_hint,stripe_account_id,updated_at')
+    .eq('org_id', orgId)
+    .maybeSingle();
+  if (error) throw error;
+  return data || null;
+}
+
+async function getPayoutStripe(orgId) {
+  if (!orgId || orgId === VYS_ORG_ID) return stripe;
+  const cached = orgPayoutClients.get(orgId);
+  if (cached && cached.expiresAt > Date.now()) return cached.client;
+  const row = await orgPayoutKeyRow(orgId);
+  const client = row?.secret_key ? tagClubStripeErrors(new Stripe(row.secret_key)) : null;
+  orgPayoutClients.set(orgId, { client, expiresAt: Date.now() + ORG_PAYOUT_CACHE_TTL_MS });
+  return client;
+}
+
 async function requirePayoutStripe(orgId) {
   if (!orgId || orgId === VYS_ORG_ID) {
     requireStripe();
     return stripe;
   }
-  throw httpError('Výplaty trenérům přes Stripe zatím umíme jen pro Team VYS. Pro další kluby je připravujeme.', 409);
+  const client = await getPayoutStripe(orgId);
+  if (!client) {
+    throw httpError('Klub zatím nemá zapnuté výplaty trenérům přes Stripe. Správce klubu je zapne v administraci: Nastavení, část Výplaty trenérům.', 409);
+  }
+  return client;
+}
+
+// Co klíč klubu umí: komu patří, jestli má jeho Stripe zapnutý Connect (bez něj nejde
+// trenérům založit účty ani poslat peníze) a kolik je na účtu k dispozici.
+async function inspectPayoutKey(secretKey) {
+  const client = new Stripe(secretKey);
+  const result = { accountId: null, connectReady: false, problem: null, problemDetail: null, availableCzk: null };
+
+  try {
+    const account = await client.accounts.retrieveCurrent();
+    result.accountId = account?.id || null;
+  } catch (error) {
+    if (error?.type === 'StripeAuthenticationError') {
+      result.problem = 'invalid-key';
+      return result;
+    }
+    // Omezený klíč vlastní účet číst nemusí — nevadí, komu patří, pak neověříme.
+  }
+
+  try {
+    await client.accounts.list({ limit: 1 });
+    result.connectReady = true;
+  } catch (error) {
+    if (error?.type === 'StripeAuthenticationError') {
+      result.problem = 'invalid-key';
+      return result;
+    }
+    result.problem = error?.type === 'StripePermissionError' ? 'key-permissions' : 'connect-off';
+    result.problemDetail = stripeProblemText(error);
+  }
+
+  try {
+    const balance = await client.balance.retrieve();
+    const czk = (balance.available || []).find((item) => item.currency === 'czk');
+    result.availableCzk = czk ? Math.floor(czk.amount / 100) : 0;
+  } catch (error) {
+    if (!result.problem && error?.type === 'StripePermissionError') {
+      result.problem = 'key-permissions';
+      result.problemDetail = stripeProblemText(error);
+    }
+  }
+  return result;
 }
 
 // Tajemství webhooku pro připojené účty. Server si webhook ve Stripu založí sám
@@ -10014,15 +10109,15 @@ app.post('/api/admin/trainer-payouts/bank-transfer', asyncRoute(async (request, 
   const payout = await calculateTrainerPayout(coachId, periodKey, periodStart, periodEnd);
   const amount = payout.amount;
   if (!Number.isFinite(amount) || amount <= 0) throw httpError('Za tenhle měsíc není co vyplácet. Obnov stránku.', 400);
-  // Admin potvrzuje částku, kterou vidí. Když se docházka mezitím změnila, nic se nezapíše.
-  const shownAmount = Math.round(Number(request.body.amount));
-  if (shownAmount !== amount) {
-    throw httpError(`Docházka se mezitím změnila: hrubá odměna je teď ${amount.toLocaleString('cs-CZ')} Kč. Obnov stránku a zkontroluj částku.`, 409);
-  }
-
   // Srážková daň jako u Stripe: trenér na DPP bez růžovky dostane částku po dani.
   const withholdTax = coach.invoices_manually !== true && coach.tax_declaration_signed !== true;
   const taxWithheld = withholdTax ? Math.floor(amount * 0.15) : 0;
+  const netAmount = amount - taxWithheld;
+  // Admin potvrzuje částku, kterou vidí. Když se mezitím změnila docházka nebo růžovka,
+  // nic se nezapíše — jinak by evidence nesouhlasila s tím, co odešlo z banky.
+  if (Math.round(Number(request.body.amount)) !== amount || Math.round(Number(request.body.netAmount)) !== netAmount) {
+    throw httpError(`Částka se mezitím změnila, trenér má za tenhle měsíc dostat ${netAmount.toLocaleString('cs-CZ')} Kč. Obnov stránku a zkontroluj ji ve Výplatách.`, 409);
+  }
   const [paidYear, paidMonth, paidDay] = paidOn.split('-').map(Number);
 
   const { data, error } = await supabase
@@ -10034,7 +10129,7 @@ app.post('/api/admin/trainer-payouts/bank-transfer', asyncRoute(async (request, 
       period_key: periodKey,
       period_start: periodStart,
       period_end: periodEnd,
-      amount: amount - taxWithheld,
+      amount: netAmount,
       gross_amount: amount,
       tax_withheld: taxWithheld,
       bonus_amount: payout.bonusAmount,
@@ -14821,6 +14916,80 @@ async function orgEmailSettingsPayload(orgId) {
   };
 }
 
+// ── Výplaty trenérům ze Stripu klubu ─────────────────────────────────────────
+// Správce klubu vloží klíč svého Stripe účtu. Klíč se nikdy nevrací zpět, jen konec.
+async function orgPayoutStripePayload(orgId, { inspect = true } = {}) {
+  const row = await orgPayoutKeyRow(orgId);
+  if (!row) return { hasKey: false, keyHint: null, connectReady: false, problem: null, problemDetail: null, availableCzk: null, liveMode: stripeLiveMode };
+  const state = inspect ? await inspectPayoutKey(row.secret_key) : { connectReady: false, problem: null, problemDetail: null, availableCzk: null };
+  return {
+    hasKey: true,
+    keyHint: row.key_hint,
+    connectReady: state.connectReady,
+    problem: state.problem,
+    problemDetail: state.problemDetail,
+    availableCzk: state.availableCzk,
+    liveMode: stripeLiveMode,
+    updatedAt: row.updated_at,
+  };
+}
+
+app.get('/api/orgs/payout-stripe', asyncRoute(async (request, response) => {
+  requireServices();
+  const { org } = await requireOrgAdminWithOrg(request);
+  response.json(await orgPayoutStripePayload(org.id));
+}));
+
+app.put('/api/orgs/payout-stripe', asyncRoute(async (request, response) => {
+  requireServices();
+  const { profile, org } = await requireOrgAdminWithOrg(request);
+
+  const secretKey = String(request.body.secretKey || '').trim();
+  if (!/^(sk|rk)_(live|test)_[A-Za-z0-9]{16,}$/.test(secretKey)) {
+    throw httpError('Tohle nevypadá jako tajný klíč Stripu. Začíná na sk_live_ nebo rk_live_ a najdete ho ve Stripu v části Developers, API keys.', 400);
+  }
+  const keyIsLive = /^(sk|rk)_live_/.test(secretKey);
+  if (stripeLiveMode && !keyIsLive) throw httpError('Tohle je zkušební klíč (test). Vložte ostrý klíč, který začíná na sk_live_ nebo rk_live_.', 400);
+  if (!stripeLiveMode && keyIsLive) throw httpError('Server běží ve zkušebním režimu, ostrý klíč sem nepatří.', 400);
+
+  const state = await inspectPayoutKey(secretKey);
+  if (state.problem === 'invalid-key') throw httpError('Stripe tenhle klíč nepřijal. Zkopírujte ho prosím znovu celý.', 400);
+  if (state.accountId && org.stripe_connect_account_id && state.accountId !== org.stripe_connect_account_id) {
+    throw httpError('Klíč patří jinému Stripe účtu, než přes který klub přijímá platby od rodičů. Vložte klíč z toho samého účtu.', 400);
+  }
+
+  const { error } = await supabase.from('org_payout_stripe_keys').upsert({
+    org_id: org.id,
+    secret_key: secretKey,
+    key_hint: secretKey.slice(-4),
+    stripe_account_id: state.accountId,
+    updated_by: profile.id,
+    updated_at: new Date().toISOString(),
+  }, { onConflict: 'org_id' });
+  if (error) throw error;
+  orgPayoutClients.delete(org.id);
+
+  response.json({
+    hasKey: true,
+    keyHint: secretKey.slice(-4),
+    connectReady: state.connectReady,
+    problem: state.problem,
+    problemDetail: state.problemDetail,
+    availableCzk: state.availableCzk,
+    liveMode: stripeLiveMode,
+    updatedAt: new Date().toISOString(),
+  });
+}));
+
+app.delete('/api/orgs/payout-stripe', asyncRoute(async (request, response) => {
+  requireServices();
+  const { org } = await requireOrgAdminWithOrg(request);
+  const { error } = await supabase.from('org_payout_stripe_keys').delete().eq('org_id', org.id);
+  if (error) throw error;
+  orgPayoutClients.delete(org.id);
+  response.json(await orgPayoutStripePayload(org.id));
+}));
+
 app.get('/api/orgs/email-settings', asyncRoute(async (request, response) => {
   requireServices();
   const { org } = await requireOrgAdminWithOrg(request);
@@ -16026,6 +16195,20 @@ app.get('/api/cron/pass-reminders', asyncRoute(async (request, response) => {
 }));
 
 app.use((error, request, response, _next) => {
+  // Chyba přišla ze Stripu klubu (výplaty trenérům jeho klíčem) — není to potíž u nás.
+  if (error?.clubPayoutStripe && typeof error.type === 'string' && error.type.startsWith('Stripe')) {
+    console.error(`Club payout Stripe error on ${request.method} ${request.path}:`, error.type, error.code || '', stripeProblemText(error));
+    let message = `Stripe klubu to odmítl: ${stripeProblemText(error)}`;
+    if (error.code === 'balance_insufficient') {
+      message = 'Na Stripe účtu klubu teď není dost peněz na tuhle výplatu. Peníze z plateb rodičů tam musí zůstat ležet — ve Stripu klubu vypněte automatické výplaty na banku nebo nastavte minimální zůstatek.';
+    } else if (error.type === 'StripeAuthenticationError') {
+      message = 'Stripe klíč klubu přestal platit. Správce klubu ho vloží znovu v administraci: Nastavení, část Výplaty trenérům.';
+    } else if (error.type === 'StripePermissionError') {
+      message = `Stripe klíč klubu na tohle nemá oprávnění (${stripeProblemText(error)}). Správce klubu vloží klíč s plnými právy v administraci: Nastavení, část Výplaty trenérům.`;
+    }
+    response.status(409).json({ error: message });
+    return;
+  }
   // Platformnímu Stripe klíči chybí oprávnění (typicky pro účty klubů). Rodiči
   // ani správci klubu nemá smysl ukazovat název oprávnění — dozví se ho super admin.
   if (error?.type === 'StripePermissionError') {
