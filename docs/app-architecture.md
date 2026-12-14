@@ -137,7 +137,7 @@ Team VYS nemá v DB žádný `module_*` klíč, takže má všechno zapnuté.
 
 **Moduly klubu (od 12. 12. 2026).** Kód se klubům na míru neupravuje, rozdíly jdou jen přes `organizations.feature_flags`.
 Admin klubu je přepíná v **Nastavení → Moduly klubu** (`aplikacevys.cz/src/components/admin/modules-section.tsx`).
-Ukládá je `PATCH /api/admin/modules`, tělo `{ modules: { coordinators, nfc, childProfile: 'simple'|'rewards'|'game', camps, workshops } }`,
+Ukládá je `PATCH /api/admin/modules`, tělo `{ modules: { coordinators, nfc, chat, childProfile: 'simple'|'rewards'|'game', camps, workshops } }`,
 a server je sloučí do `feature_flags` organizace přihlášeného admina. Změna platí hned, bez deploye.
 **Vypnutí jen schová UI a ztlumí upozornění, data se nemažou ani nemění.** Po zapnutí je všechno ve stejném stavu jako předtím.
 Ověřeno 12. 12. na testovací externí organizaci: všechny dotčené tabulky byly po cyklu vypnout → zapnout shodné, testovací org pak smazána.
@@ -147,6 +147,7 @@ Ověřeno 12. 12. na testovací externí organizaci: všechny dotčené tabulky 
 | Koordinátoři a kraje | `module_coordinators` | Admin: Uživatelé → Koordinátoři, záložka Koordinátoři ve Výplatách, filtr krajů, barvy koordinátorů, kraj ve formuláři produktu. Appka: koordinátor vidí jen vysvětlení „Koordinátoři jsou v klubu vypnutí“ (bez lišty, přímé odkazy vedou na něj). Server: koordinátorské endpointy vrací 403. |
 | Profil dítěte (tři stavy) | `shared_mascots`, `shared_leaderboard`, `shared_game`, `shared_arenas`, `shared_attendance_quest_map` | `childProfileMode()`: **simple** = všech pět vypnuto (Přehled se jménem a dalším tréninkem, Docházka = „Moje tréninky“, bez HUD). **rewards** = maskoti + žebříček (klubíčka, bedny s maskoty bez karet a granulí, žebříček klubíček). **game** = všech pět (souboj, automat, arény, trofeje, kamarádi, Cesta). Záložka Cesta (`rewards.tsx`) jen při `shared_attendance_quest_map`. Sekce Hra v adminu jen v `game`. |
 | NFC kartičky | `module_nfc` | Admin: sekce NFC kartičky. Appka: čip v permanentce, NFC sken u trenéra, záloha za kartičku. Docházka jde jen ručně, QR zůstává pro první lekci a vstupenky. Server: `nfcCardStateForParticipant` vrací `enabled: false`, upomínky kartiček 409, forgot-card a nfc-bonus-entry `sent: false, reason: 'module-off'`. `attendance_coins_nfc_only` platí jen se zapnutým NFC (migrace `20261212203000_module_nfc_manual_attendance.sql`). |
+| Chat s rodiči | `module_chat` | Výchozí zapnuto (VYS i nové kluby). Admin: sekce Chat. Appka: tlačítko Zprávy u rodiče a trenéra, obrazovky `chat` a `coach-chat`. Server: `/api/chat/*` vrací `enabled: false` a psaní 403. Zprávy se nemažou. Popis v sekci „Chat“ na konci. |
 | Tábory | `trainer_camps` | Prodej a docházka táborů. |
 | Workshopy | `trainer_workshop_registration` | Prodej vstupenek a docházka workshopů. |
 
@@ -249,6 +250,7 @@ na Express.
 | `products` | Produkty | kroužky / tábory / workshopy, ceny, trenéři, dokumenty |
 | `documents` | Dokumenty | šablony PDF, DPP šablony |
 | `messages` | Zprávy | broadcasty rodičům i trenérům |
+| `chat` | Chat | podpora rodičů (admin odpovídá) a dohled nad konverzacemi rodič ↔ trenér (jen čtení); `admin-chat.tsx` |
 | `voting` | Hlasování | triky týdne (jen VYS) |
 | `coaches` | Trenéři | profily, schvalování, DPP, docházka, XP, finance |
 | `coordinators` | Koordinátoři | regionální koordinátoři a provize |
@@ -287,8 +289,8 @@ sekce „Expo SDK 57 + Xcode 27“.
 | Skupina | Role | Obrazovky |
 |---|---|---|
 | `(tabs)` | **dítě** | home, tricks, rewards, dochazka, souboj (skrytá, spouští ji FIGHT u arény; hra kočka vs pes, `lib/battle/engine.ts`), leaderboard, tutorials |
-| `(parent)` | **rodič** | rodic, deti, platby, organizace, profil |
-| `(coach)` | **trenér** | coach, attendance, qr, wards, ward-detail, coach-leaderboard, coach-profile, coach-games, coach-inspiration, participant-search |
+| `(parent)` | **rodič** | rodic, deti, platby, organizace, profil, chat (skrytá, otevírá ji tlačítko vedle zvonečku) |
+| `(coach)` | **trenér** | coach, attendance, qr, wards, ward-detail, coach-leaderboard, coach-profile, coach-games, coach-inspiration, participant-search, coach-chat (skrytá, tlačítko v hlavičce) |
 | `(koordinator)` | **koordinátor** | koordinator, krouzky, dochazka, treneri, navrhy, ukoly, zpravy, vyplaty |
 
 Mimo skupiny: `sign-in`, `index`, `qr-claim` (vázání dítěte QR kódem, bez loginu), `spots` (mapa).
@@ -423,6 +425,7 @@ kartičky. `teamvys_update_nfc_settings()` / `teamvys_update_org_name()` — zá
     vidí děti načtené kolegou hned. Novou tabulku pro živé změny je nutné do publikace přidat
     (`alter publication supabase_realtime add table public.<tabulka>`); RLS platí i pro doručení.
     Kontrola: `select tablename from pg_publication_tables where pubname='supabase_realtime';`
+    Od 14. 12. 2026 je v publikaci i `chat_conversations` (chat; `chat_messages` schválně ne, viz sekce „Chat“).
 15. **Web appky v Safari na iPhonu (opraveno 7. 12. 2026).** QR skener na webu má vlastní soubor
     `components/qr-scanner.web.tsx` (getUserMedia + `jsqr`), protože `expo-camera` v prohlížeči na iPhonu QR
     nenačítala; vzhled sdílí s telefonem přes `qr-scanner-chrome.tsx` (ruční zadání kódu, vysvětlení když kamera nejde).
@@ -817,6 +820,69 @@ tabulka `org_invites`, platí 60 dní, jednou). Odkaz `/registrace?pozvanka=KÓD
 karty, IČO nepovinné → `POST /api/orgs/register` s `inviteCode` založí klub rovnou jako `active` bez
 `stripe_customer_id` (bez schvalování) přes `provisionOrganization` a pošle uvítací e-mail s prvními kroky.
 Klub zdarma = `active` + prázdné `stripe_customer_id`; do příjmu v přehledu organizací se nepočítá.
+
+## Chat: rodič ↔ trenér a rodič ↔ podpora klubu (od 14. 12. 2026)
+
+David: „chat přehledný, trenér i admin hned uvidí, kdo píše, rodič a jeho dítě, jestli platil, kam chodí na trénink“.
+Rodič smí napsat **trenérovi svého dítěte** a **podpoře klubu** (admin). Nikomu jinému. Hromadné zprávy
+(broadcasty, sekce Zprávy) zůstaly beze změny, chat je vedle nich.
+
+**Tabulky** (migrace `20261214150000_chat.sql`, obě s `org_id`):
+- `chat_conversations` — `kind` `'coach'` (rodič + trenér) nebo `'support'` (rodič + klub, jedno vlákno na rodiče
+  sdílené všemi adminy klubu). Jména obou stran, poslední zpráva (náhled 140 znaků), počítadla `parent_unread` /
+  `staff_unread` a `parent_read_at` / `staff_read_at`. Unikátní: (org, rodič, trenér) u `coach`, (org, rodič) u `support`.
+- `chat_messages` — `conversation_id`, odesílatel (`sender_profile_id`, `sender_role` parent/coach/admin, `sender_name`), `body` 1–4000 znaků.
+- **RLS: jen SELECT pro přihlášené.** Rodič své konverzace, schválený trenér ty, kde je `coach_profile_id`, admin vše
+  ve své organizaci (`organization_members.role = 'admin'`). Zprávy podle konverzace. Klient nic nezapisuje.
+- **Zápis jen přes server**: SQL funkce `teamvys_chat_post_message` (SECURITY DEFINER, spustit ji smí jen `service_role`)
+  vloží zprávu a ve stejné transakci posune konverzaci a počítadla.
+- Realtime: v publikaci je jen `chat_conversations` (každá zpráva ji změní). Appka i admin na změnu zareagují
+  dotazem na server; RLS platí i pro doručení, cizí člověk nedostane nic.
+
+**Server** (`server/server.js`, blok „Chat“ před error handlerem; všechno ověřuje, kdo komu smí psát):
+
+| Endpoint | Co dělá |
+|---|---|
+| `GET /api/chat/unread` | `{ unread, conversations }` pro kuličku (rodič, trenér; admin = jen podpora) |
+| `GET /api/chat/overview` | konverzace + kontakty, kterým jde napsat. Admin: výchozí podpora, `?scope=oversight` = rodič ↔ trenér |
+| `POST /api/chat/conversations` | najde nebo založí vlákno: rodič `{kind:'coach', coachId}` / `{kind:'support'}`, trenér `{kind:'coach', parentProfileId}`, admin `{kind:'support', parentProfileId}` |
+| `GET /api/chat/conversations/:id` | zprávy (posledních 200) + karta „kdo píše“ + `canWrite`; otevření označí přečtené (`?peek=1` ne) |
+| `POST /api/chat/conversations/:id/read` | označí přečtené |
+| `POST /api/chat/conversations/:id/messages` | `{ body }` do 2000 znaků, limit 20 zpráv za minutu, push protistraně |
+
+- **Kdo s kým:** trenér je k dítěti vázaný přes místa kroužků (`chatCoachPlaceMap`: `assigned_courses` ∪ `products.place`
+  podle `coach_ids` ∪ `coach_sessions` jako `město · místo`, jen schválení trenéři) proti `participants.active_course` /
+  `extra_courses`. Když dítě z kroužku odejde, konverzace zůstane ke čtení, psát už nejde. Cizí konverzace vrací 404.
+- **Karta „kdo píše“** (`chatContext`, `chatChildSummaries`): děti, místa, „Zaplaceno / Nezaplaceno / Permanentka vyčerpaná“,
+  „Zbývá X z Y vstupů“ nebo „Členství do …“ z `digital_passes` (workshopové vstupenky se nepočítají), telefon rodiče.
+  Trenér vidí jen děti ze svých kroužků a nevidí e-mail. Admin vidí všechny děti rodiče, e-mail a posledních 5 nákupů.
+- **Dohled (rozhodnutí 14. 12.):** admin klubu konverzace rodič ↔ trenér **čte, ale nepíše do nich** (403). Rodič i trenér
+  to mají napsané přímo u vlákna („Konverzaci může číst i vedení klubu“). Chce-li admin rodiči napsat, otevře s ním podporu.
+- **Push** přes `sendExpoPushToProfiles`, text zprávy je rovnou v oznámení (přečte ho i člověk se starší appkou bez chatu).
+  Podpora: push dostanou všichni admini klubu. E-mail se neposílá nikdy.
+- Prázdné vlákno (založené, bez zprávy) se v seznamech neukazuje.
+
+**Appka** (`vys-aplikace`): `lib/chat-api.ts`, `hooks/use-chat.ts` (jeden Realtime kanál, obnova při návratu do popředí,
+pojistka 60 s), `components/chat/chat-screen.tsx` (jedna obrazovka pro obě role, aktivní vlákno drží parametr
+`?konverzace=`), `components/chat/chat-launcher.tsx` (rodič: tlačítko vedle zvonečku, trenér: v hlavičce; kulička
+s počtem nepřečtených). Obrazovky `app/(parent)/chat.tsx` a `app/(coach)/coach-chat.tsx`.
+**Past:** `/zpravy` už patří koordinátorovi (hromadné zprávy kraji). Dvě obrazovky se stejným jménem v různých skupinách
+mají stejnou adresu a po obnovení stránky vyhraje jedna z nich, proto má chat vlastní jména.
+
+**Admin** (`aplikacevys.cz`): `src/components/admin/admin-chat.tsx` — záložky Podpora a Trenéři a rodiče, vlevo seznam
+s dětmi a platbou, vpravo vlákno s kartou „kdo píše“, „Napsat rodiči“ (admin může začít první), kulička v menu
+(`useAdminChatUnread` → `pendingFor('chat')`). Vypnutý modul sekci schová (`hiddenSectionsFor`).
+
+**Ukázka:** appka `lib/demo/demo-chat.ts`, admin `src/lib/demo/demo-chat.ts`. Hotové konverzace a po odeslání zprávy
+automatická odpověď, která sama říká, že je ukázková. Data ukázky appky a adminu nejsou propojená.
+
+**Ověřeno 14. 12. na produkci** dočasným klubem a pěti účty (pak smazáno): rodič → trenér → odpověď, rodič → podpora →
+odpověď, nepřečtené, karta „kdo píše“, cizí rodič a cizí trenér dostanou 404 na čtení i zápis a přes PostgREST 0 řádků,
+přímý INSERT klientem odmítnut, Realtime dorazí jen účastníkům konverzace.
+
+**Co chybí / na příště:** v nativní appce (App Store, Google Play) budou obrazovky chatu až od dalšího buildu, do té doby
+chodí jen push s textem zprávy; přílohy a fotky chat neumí; koordinátor v chatu není; staré zprávy se samy nemažou
+(dobu uchování a zmínku v podmínkách a GDPR řeší chat Úřední).
 
 ## Videonávody k adminu (od 14. 12. 2026)
 

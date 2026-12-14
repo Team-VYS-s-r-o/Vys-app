@@ -46,7 +46,10 @@ export type FeatureFlagKey =
   | 'module_coordinators'
   // NFC kartičky: sekce NFC kartičky a NFC motivace, čtečka u trenéra, záloha.
   // Vypnuto = docházka jen ručně.
-  | 'module_nfc';
+  | 'module_nfc'
+  // Chat: rodič ↔ trenér svého dítěte a rodič ↔ podpora klubu. Zapnutý všem,
+  // klub si ho může vypnout (zprávy se nemažou, jen se schovají).
+  | 'module_chat';
 
 export type FeatureFlags = Record<FeatureFlagKey, boolean> & { org_type: OrgType };
 
@@ -77,6 +80,7 @@ export const VYS_FEATURE_FLAGS: FeatureFlags = {
   coordinator_city_research: true,
   module_coordinators: true,
   module_nfc: true,
+  module_chat: true,
 };
 
 export const EXTERNAL_FEATURE_FLAGS: FeatureFlags = {
@@ -108,6 +112,7 @@ export const EXTERNAL_FEATURE_FLAGS: FeatureFlags = {
   coordinator_city_research: false,
   module_coordinators: false,
   module_nfc: false,
+  module_chat: true,
 };
 
 /** Parse a raw feature_flags jsonb value; unknown/missing keys fall back to org-type defaults. */
@@ -163,6 +168,7 @@ export type OrgModules = {
   childProfile: ChildProfileMode;
   camps: boolean;
   workshops: boolean;
+  chat: boolean;
 };
 
 export type OrgModuleKey = keyof OrgModules;
@@ -174,6 +180,7 @@ export const DEFAULT_NEW_CLUB_MODULES: OrgModules = {
   childProfile: 'simple',
   camps: true,
   workshops: false,
+  chat: true,
 };
 
 export function orgModules(flags: FeatureFlags): OrgModules {
@@ -183,6 +190,7 @@ export function orgModules(flags: FeatureFlags): OrgModules {
     childProfile: childProfileMode(flags),
     camps: flags.trainer_camps,
     workshops: flags.trainer_workshop_registration,
+    chat: flags.module_chat,
   };
 }
 
@@ -198,5 +206,6 @@ export function moduleFeatureFlags(modules: Partial<OrgModules>): Partial<Record
   if (modules.childProfile && CHILD_PROFILE_FLAGS[modules.childProfile]) Object.assign(patch, CHILD_PROFILE_FLAGS[modules.childProfile]);
   if (typeof modules.camps === 'boolean') patch.trainer_camps = modules.camps;
   if (typeof modules.workshops === 'boolean') patch.trainer_workshop_registration = modules.workshops;
+  if (typeof modules.chat === 'boolean') patch.module_chat = modules.chat;
   return patch;
 }
