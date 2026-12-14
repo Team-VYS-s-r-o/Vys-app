@@ -324,6 +324,19 @@ i zařízení (`vys.tour.<role>.v2` v AsyncStorage); zapisuje se už při zobraz
 bez přihlášení stačí klíč). Dokud tutoriál čeká nebo běží (`lib/tour-state.ts`), nové oznámení rodiče přes celý displej
 i prosba o recenzi počkají — okna se dřív otevírala přes sebe.
 
+**Ukázka bez hesla — `testrodic1`, `testucastnik1`, `testtrener1` (od 14. 12. 2026):** prezentační verze rodiče,
+účastníka a trenéra, obdoba ukázkového adminu `testadmin1` (sekce 3). Na `/sign-in` stačí napsat login (pole hesla se schová)
+nebo otevřít `https://app.aplikacevys.cz/?ukazka=testrodic1`. Značka `vys.ukazka` žije na webu v `sessionStorage` (jen ta
+záložka; skutečné přihlášení v `localStorage` zůstává netknuté), v nativní appce v souboru; po zapnutí i vypnutí se appka
+načte znovu. `lib/supabase.ts` pak vrací klienta nad podvrženým `fetch` (`lib/demo/demo-client.ts`), globální `fetch` má
+pojistku pro API server i `*.supabase.co` a AsyncStorage je v paměti. Data vymyšleného klubu „Sportovní klub Ukázka“ jsou
+v `lib/demo/demo-data.ts`, podvržený server (dotazy do tabulek, RPC, přihlášení, soubory, všechny `/api/*`, napodobený
+Realtime) v `lib/demo/demo-server.ts` — načítá se líně. Stav je jen v paměti, obnovení stránky ho vrátí na začátek.
+Platba je tlačítko bez Stripu, čtečka čipů se simuluje (`demo-nfc.ts`), docházku trenéra jde zapsat kdykoli.
+**Nový endpoint, tabulka nebo RPC v obrazovkách těchto tří rolí → doplnit do `demo-server.ts`**, jinak ukázka vrátí
+„Tohle ukázka neumí.“ a do konzole napíše `[ukazka] neznámý požadavek na API`. Podrobnosti: `vys-aplikace/CLAUDE.md`,
+sekce „Ukázkový režim“.
+
 **`lib/legal.ts`:** `LEGAL_BASE_URL = 'https://aplikacevys.cz'`, `LEGAL_VERSION = '2026-10-06'`.
 
 ---
