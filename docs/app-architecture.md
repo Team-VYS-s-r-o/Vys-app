@@ -532,6 +532,8 @@ git -c credential.helper= -c "http.https://github.com/.extraheader=Authorization
 - **E-maily nesou značku organizace (od 12. 12. 2026).** `emailBrandForOrg(orgId)` v `server/server.js`
   vrací značku: Team VYS má svou natvrdo (`VYS_EMAIL_BRAND`, HTML se nesmí změnit), cizí klub dostane
   `organizations.name` + `contact_email` (cache 5 min; při chybě neutrální značka, nikdy Team VYS).
+  Od 14. 12. 2026 si to klub přepíše sám v adminu (Nastavení → E-maily klubu, `organizations.email_settings`:
+  `senderName`, `replyTo`, `signature`; prázdné = název a kontakt klubu) — viz sekce „Kluby: Stripe z adminu…“.
   `brandEmailHtml({ …, brand })` ji dá do hlavičky, podpisu a patičky („Odesláno přes aplikacevys.cz"),
   `emailSenderFor(brand)` nastaví jméno odesílatele na název klubu (adresa zůstává naše `SMTP_FROM`)
   a `replyTo` na kontakt klubu. **Nový e-mail = vždy předat `brand` a `...emailSenderFor(brand)`**,
@@ -705,3 +707,49 @@ v bloku „Příspěvky od nadací“, tabulka `foundation_requests` (migrace `2
   - ruční zápis žádosti, kterou rodina podala rovnou u Patrona (bez naší appky);
   - automatické párování plateb z banky (Air Bank nemá API, cesta je Fio);
   - upomínka, když peníze dlouho nejdou.
+
+## Kluby: Stripe z adminu, e-maily klubu, pozvánky zdarma (od 14. 12. 2026)
+
+Cíl: další klub se rozjede sám, bez zásahu do kódu a bez Davida.
+
+**Platby klubu = Stripe Connect, přímé platby.** Klub klikne v adminu na „Propojit Stripe“
+(`org-stripe-connect-card.tsx`: pruh nahoře, dokud to nemá hotové, a karta v Nastavení) →
+`POST /api/orgs/connect/onboarding` založí připojený účet s plným Stripe dashboardem
+(`controller.stripe_dashboard.type = full`, poplatky platí klub, ztráty řeší Stripe; záloha `type: 'standard'`)
+a vrátí odkaz na formulář u Stripu. Stav: `GET /api/orgs/connect/status`. Do DB se ukládá jen
+`organizations.stripe_connect_account_id` + `stripe_connect_charges_enabled`.
+
+- Server platí za klub platformním klíčem s hlavičkou `Stripe-Account`: `getOrgStripe(orgId)` /
+  `getProductOrgStripe(product)` vrací `stripeForAccount(acct_…)`. Team VYS dál dostává platformní `stripe`.
+  **Vlastní klíče klubů skončily**, sloupce `stripe_secret_key/_publishable_key/_webhook_secret` jsou smazané
+  (tajný klíč mohl přes RLS přečíst každý člen klubu). `/api/orgs/stripe/*` vrací 410.
+- Klient: `GET /api/payments/publishable-key` vrací platformní `pk_` + `stripeAccount` + `merchantName`.
+  Web: `loadStripe(pk, { stripeAccount })`, nativní: `initStripe({ stripeAccountId })`. Appka posílá do
+  `payment-intent` příznak `connect: true`; bez něj server platbu cizímu klubu odmítne (starý build by spadl).
+- Potvrzení (`/api/payments/confirm-payment-intent`, `/api/payments/confirm`) hledá platbu přes
+  `retrieveFromOwningStripe` (podle `productId`, jinak Team VYS a kluby, kam člověk patří).
+- **Webhook připojených účtů:** stejná adresa s `?connect=1`. Server si ho ve Stripu založí sám
+  (`ensureConnectWebhook`, při prvním propojení klubu nebo tlačítkem v `/admin/organizace`) a tajemství
+  uloží do `platform_secrets` (RLS bez policy, jen service role). Jde přebít proměnnou `STRIPE_CONNECT_WEBHOOK_SECRET`.
+  Produkční adresa dostává i testovací události → s ostrým klíčem se `livemode: false` přeskakuje.
+- **Pojistka:** klub má plný dashboard a metadata platby si může napsat sám. Platba z jeho účtu proto smí
+  zapsat jen nákup produktu (u NFC poplatku dítěte) téhož klubu — `assertConnectPaymentOrg`; `org_id` se bere
+  z účtu, ne z metadat.
+- **Oprávnění klíče:** server jede na restricted klíči. Pro kluby potřebuje ve sloupci „Connect“ zápis na
+  PaymentIntents, Checkout Sessions, Refunds, Customers a Subscriptions a u vlastního účtu Webhook Endpoints.
+  Když něco chybí, rodič dostane obecnou hlášku a super adminovi přijde e-mail s názvem oprávnění
+  (`notifyPlatformStripeProblem`, nejvýš jednou za 12 h). **Naostro to k 14. 12. nikdo nevyzkoušel** —
+  živý zkušební účet s plným dashboardem nejde přes API smazat.
+- Jen pro Team VYS zůstává: výplaty trenérům přes Stripe (`requirePayoutStripe`), Meta pixel/CAPI,
+  sourozenecká sleva, dárkové poukazy.
+
+**E-maily klubu:** `GET/PUT /api/orgs/email-settings`, `POST /api/orgs/email-settings/test` (zkouška jde jen
+přihlášenému správci). Karta `org-email-settings-card.tsx` v Nastavení. Odesílá se dál z naší adresy;
+přihlašovací e-maily ze Supabase jsou pořád společné s hlavičkou Team VYS.
+
+**Pozvánka zdarma:** super admin ji vytvoří v `/admin/organizace` (`GET/POST/DELETE /api/admin/org-invites`,
+tabulka `org_invites`, platí 60 dní, jednou). Odkaz `/registrace?pozvanka=KÓD` → formulář bez balíčku a bez
+karty, IČO nepovinné → `POST /api/orgs/register` s `inviteCode` založí klub rovnou jako `active` bez
+`stripe_customer_id` (bez schvalování) přes `provisionOrganization` a pošle uvítací e-mail s prvními kroky.
+Klub zdarma = `active` + prázdné `stripe_customer_id`; do příjmu v přehledu organizací se nepočítá.
+
