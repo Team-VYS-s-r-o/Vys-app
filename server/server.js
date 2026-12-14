@@ -2614,6 +2614,25 @@ async function calculateTrainerPayout(coachId, periodKey, periodStart, periodEnd
   };
 }
 
+// Zaplacené záznamy označit měsícem výplaty — příští výplata je už nezapočte.
+// Vrací tabulky, u kterých se to nepovedlo (prázdné pole = vše označené).
+async function markPayoutRecordsPaid(coachId, periodKey, payout) {
+  const failures = [];
+  for (const [table, ids] of [['coach_attendance_records', payout.attendanceIds], ['admin_attendance_adjustments', payout.adjustmentIds]]) {
+    if (ids.length === 0) continue;
+    const { error } = await supabase
+      .from(table)
+      .update({ paid_period_key: periodKey })
+      .in('id', ids)
+      .is('paid_period_key', null);
+    if (error) {
+      console.error(`[trainer-payout] ${coachId} ${periodKey}: nepodařilo se označit ${table}`, error);
+      failures.push(table);
+    }
+  }
+  return failures;
+}
+
 app.get('/health', (_request, response) => {
   response.json({ ok: true, service: 'teamvys-api' });
 });
@@ -9783,8 +9802,9 @@ app.get('/api/admin/trainer-payouts/:coachId/:periodKey/status', asyncRoute(asyn
   if (!row) return response.json({ found: false });
   if ((row.org_id || VYS_ORG_ID) !== orgId) throw httpError('Cizí organizace.', 403);
 
-  const payoutStripe = await requirePayoutStripe(row.org_id || VYS_ORG_ID);
   const result = { found: true, transfer: row, stripe: null, accountBalance: null, payouts: [], errors: [] };
+  if (row.mode === 'bank_transfer') return response.json(result); // zaplaceno z banky, ve Stripu nic není
+  const payoutStripe = await requirePayoutStripe(row.org_id || VYS_ORG_ID);
 
   if (row.stripe_transfer_id) {
     try {
@@ -9938,25 +9958,135 @@ app.post('/api/admin/trainer-payouts', asyncRoute(async (request, response) => {
 
   if (error) throw error;
 
-  // Zaplacené záznamy označit měsícem výplaty — příští výplata je už nezapočte.
-  const markFailures = [];
-  for (const [table, ids] of [['coach_attendance_records', payout.attendanceIds], ['admin_attendance_adjustments', payout.adjustmentIds]]) {
-    if (ids.length === 0) continue;
-    const { error: markError } = await supabase
-      .from(table)
-      .update({ paid_period_key: periodKey })
-      .in('id', ids)
-      .is('paid_period_key', null);
-    if (markError) {
-      console.error(`[trainer-payout] ${coachId} ${periodKey}: nepodařilo se označit ${table}`, markError);
-      markFailures.push(table);
-    }
-  }
+  const markFailures = await markPayoutRecordsPaid(coachId, periodKey, payout);
 
   response.status(201).json({
     transfer: data,
     ...(markFailures.length > 0 ? { warning: 'Výplata odešla, ale docházku se nepodařilo označit jako vyplacenou — napiš do chatu Technika, ať se nezaplatí podruhé.' } : {}),
   });
+}));
+
+// Trenér zaplacený výjimečně ručně převodem z banky (14. 12. 2026). Odsud žádné peníze
+// neodchází — měsíc se jen zapíše jako vyplacený. Částku počítá server stejně jako u
+// Stripe a docházka dostane stejnou značku, takže ji žádná další výplata nezapočte.
+// Funguje i klubům, kterým výplaty přes Stripe zatím nejedou.
+app.post('/api/admin/trainer-payouts/bank-transfer', asyncRoute(async (request, response) => {
+  requireServices();
+  const profile = await requireAdmin(request);
+  const orgId = await adminOrgId(profile);
+
+  const coachId = requiredString(request.body.coachId, 'coachId');
+  const coachName = requiredString(request.body.coachName, 'coachName');
+  const periodKey = requiredString(request.body.periodKey, 'periodKey');
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(periodKey)) throw httpError('Neplatné období výplaty.', 400);
+  const { periodStart, periodEnd } = monthBounds(periodKey);
+  const availableFrom = nextMonthFirstIso(periodEnd);
+  const today = pragueDayKey();
+  if (today < availableFrom) throw httpError('Měsíc ještě neskončil, odškrtnout ho půjde od prvního dne dalšího měsíce.', 400);
+  // Kdy peníze z banky odešly (výchozí dnešek) — podle toho se počítá termín srážkové daně.
+  const paidOn = optionalString(request.body.paidOn) || today;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(paidOn) || Number.isNaN(Date.parse(`${paidOn}T12:00:00Z`)) || paidOn > today || paidOn < periodStart) {
+    throw httpError('Datum platby musí být mezi začátkem vypláceného měsíce a dneškem.', 400);
+  }
+
+  const { data: coach, error: coachError } = await supabase
+    .from('coach_profiles')
+    .select('org_id,invoices_manually,tax_declaration_signed')
+    .eq('id', coachId)
+    .maybeSingle();
+  if (coachError) throw coachError;
+  if (!coach) throw httpError('Trenér nebyl nalezen.', 404);
+  if ((coach.org_id || VYS_ORG_ID) !== orgId) throw httpError('Můžete spravovat pouze trenéry vlastní organizace.', 403);
+
+  const { data: existing, error: existingError } = await supabase
+    .from('admin_coach_payout_transfers')
+    .select('mode')
+    .eq('coach_id', coachId)
+    .eq('period_key', periodKey)
+    .maybeSingle();
+  if (existingError) throw existingError;
+  if (existing) {
+    throw httpError(existing.mode === 'bank_transfer'
+      ? 'Tenhle měsíc už je odškrtnutý jako zaplacený převodem. Obnov stránku.'
+      : 'Za tenhle měsíc už odešla výplata přes Stripe. Obnov stránku.', 409);
+  }
+
+  const payout = await calculateTrainerPayout(coachId, periodKey, periodStart, periodEnd);
+  const amount = payout.amount;
+  if (!Number.isFinite(amount) || amount <= 0) throw httpError('Za tenhle měsíc není co vyplácet. Obnov stránku.', 400);
+  // Admin potvrzuje částku, kterou vidí. Když se docházka mezitím změnila, nic se nezapíše.
+  const shownAmount = Math.round(Number(request.body.amount));
+  if (shownAmount !== amount) {
+    throw httpError(`Docházka se mezitím změnila: hrubá odměna je teď ${amount.toLocaleString('cs-CZ')} Kč. Obnov stránku a zkontroluj částku.`, 409);
+  }
+
+  // Srážková daň jako u Stripe: trenér na DPP bez růžovky dostane částku po dani.
+  const withholdTax = coach.invoices_manually !== true && coach.tax_declaration_signed !== true;
+  const taxWithheld = withholdTax ? Math.floor(amount * 0.15) : 0;
+  const [paidYear, paidMonth, paidDay] = paidOn.split('-').map(Number);
+
+  const { data, error } = await supabase
+    .from('admin_coach_payout_transfers')
+    .insert({
+      id: `coach-payout-${coachId}-${periodKey}`,
+      coach_id: coachId,
+      coach_name: coachName,
+      period_key: periodKey,
+      period_start: periodStart,
+      period_end: periodEnd,
+      amount: amount - taxWithheld,
+      gross_amount: amount,
+      tax_withheld: taxWithheld,
+      bonus_amount: payout.bonusAmount,
+      currency: 'czk',
+      status: 'paid',
+      mode: 'bank_transfer',
+      stripe_account_id: null,
+      stripe_transfer_id: null,
+      stripe_payout_id: null,
+      paid_record_ids: [...payout.attendanceIds, ...payout.adjustmentIds],
+      created_at_text: `${paidDay}. ${paidMonth}. ${paidYear}`,
+      available_from: availableFrom,
+      org_id: orgId,
+    })
+    .select()
+    .single();
+  if (error?.code === '23505') throw httpError('Tenhle měsíc už je vyplacený. Obnov stránku.', 409);
+  if (error) throw error;
+
+  // Žádné peníze odsud neodešly, takže při chybě jde všechno bezpečně vrátit.
+  const markFailures = await markPayoutRecordsPaid(coachId, periodKey, payout);
+  if (markFailures.length > 0) {
+    await supabase.rpc('teamvys_undo_bank_payout', { p_coach_id: coachId, p_period_key: periodKey });
+    throw httpError('Odškrtnutí se nepodařilo uložit, nic se nezměnilo. Zkus to prosím znovu.', 500);
+  }
+
+  response.status(201).json({ transfer: data });
+}));
+
+// Vrátit omylem odškrtnutý převod: měsíc i docházka jsou zase nevyplacené.
+// Výplatu odeslanou přes Stripe takhle vrátit nejde — ty peníze opravdu odešly.
+app.delete('/api/admin/trainer-payouts/bank-transfer/:coachId/:periodKey', asyncRoute(async (request, response) => {
+  requireServices();
+  const profile = await requireAdmin(request);
+  const orgId = await adminOrgId(profile);
+  const coachId = requiredString(request.params.coachId, 'coachId');
+  const periodKey = requiredString(request.params.periodKey, 'periodKey');
+
+  const { data: row, error: rowError } = await supabase
+    .from('admin_coach_payout_transfers')
+    .select('org_id,mode')
+    .eq('coach_id', coachId)
+    .eq('period_key', periodKey)
+    .maybeSingle();
+  if (rowError) throw rowError;
+  if (!row) throw httpError('Tenhle měsíc už odškrtnutý není. Obnov stránku.', 404);
+  if ((row.org_id || VYS_ORG_ID) !== orgId) throw httpError('Můžete spravovat pouze trenéry vlastní organizace.', 403);
+  if (row.mode !== 'bank_transfer') throw httpError('Výplata přes Stripe už odešla, tady ji vrátit nejde.', 409);
+
+  const { error } = await supabase.rpc('teamvys_undo_bank_payout', { p_coach_id: coachId, p_period_key: periodKey });
+  if (error) throw error;
+  response.json({ ok: true });
 }));
 
 app.post('/api/admin/invoices/upload-url', asyncRoute(async (request, response) => {
