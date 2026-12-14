@@ -759,6 +759,16 @@ Chyby ze Stripu klubu nesou příznak `clubPayoutStripe` a obsluha chyb je přel
 chybí oprávnění) místo hlášky „potíž na naší straně“. Endpointy: `GET/PUT/DELETE /api/orgs/payout-stripe`.
 Poplatky Connectu za účty trenérů platí Stripu klub. Naostro nevyzkoušeno.
 
+Karta v adminu je **průvodce o třech krocích** (klíč → Connect → rezerva), protože klíč a Connect si klub
+musí ve Stripu vytvořit sám a nesmí u toho tápat: u každého kroku je přesně, co ve Stripu kliknout, odkaz
+na správnou stránku a po návratu do okna adminu se stav ověří sám (`focus`/`visibilitychange`). Když Stripe
+Connect nezapne hned, karta nabídne hotovou zprávu pro jeho podporu i s číslem účtu. Třetí krok dělá server
+za klub: `PUT /api/orgs/payout-stripe/reserve` nastaví ve Stripu klubu minimální zůstatek
+(`POST /v1/balance_settings`, `payments.payouts.minimum_balance_by_currency.czk`; knihovna serveru je starší,
+proto `rawRequest` s verzí `2025-09-30.clover`). Zbytek chodí klubu na banku dál. Když to Stripe klíčem
+nedovolí, odpověď nese `reserveRefused` a karta ukáže, kde to ve Stripu nakliká. Názvy tlačítek ve Stripu
+jsou v návodu podle jeho dokumentace, na živém účtu klubu neověřené.
+
 **E-maily klubu:** `GET/PUT /api/orgs/email-settings`, `POST /api/orgs/email-settings/test` (zkouška jde jen
 přihlášenému správci). Karta `org-email-settings-card.tsx` v Nastavení. Odesílá se dál z naší adresy;
 přihlašovací e-maily ze Supabase jsou pořád společné s hlavičkou Team VYS.

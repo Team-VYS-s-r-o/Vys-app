@@ -388,7 +388,7 @@ async function requirePayoutStripe(orgId) {
 // trenérům založit účty ani poslat peníze) a kolik je na účtu k dispozici.
 async function inspectPayoutKey(secretKey) {
   const client = new Stripe(secretKey);
-  const result = { accountId: null, connectReady: false, problem: null, problemDetail: null, availableCzk: null };
+  const result = { accountId: null, connectReady: false, problem: null, problemDetail: null, availableCzk: null, reserveCzk: null, payoutInterval: null };
 
   try {
     const account = await client.accounts.retrieveCurrent();
@@ -423,7 +423,35 @@ async function inspectPayoutKey(secretKey) {
       result.problemDetail = stripeProblemText(error);
     }
   }
+
+  const reserve = await readPayoutReserve(secretKey);
+  result.reserveCzk = reserve.reserveCzk;
+  result.payoutInterval = reserve.payoutInterval;
   return result;
+}
+
+// Kolik peněz Stripe klubu nechává ležet na účtu (zbytek posílá na banku) a jak často
+// na banku vyplácí. Nastavení zůstatku je v novější verzi API, než jakou má knihovna
+// serveru, proto vlastní klient s pevnou verzí. Když to klíč číst nesmí, vrátí null.
+const BALANCE_SETTINGS_API_VERSION = '2025-09-30.clover';
+function balanceSettingsClient(secretKey) {
+  return new Stripe(secretKey, { apiVersion: BALANCE_SETTINGS_API_VERSION });
+}
+function reserveFromBalanceSettings(settings) {
+  const payouts = settings?.payments?.payouts || {};
+  const minimum = payouts.minimum_balance_by_currency?.czk;
+  return {
+    reserveCzk: Number.isFinite(Number(minimum)) && minimum !== null && minimum !== undefined ? Math.floor(Number(minimum) / 100) : 0,
+    payoutInterval: optionalString(payouts.schedule?.interval) || null,
+  };
+}
+async function readPayoutReserve(secretKey) {
+  try {
+    const settings = await balanceSettingsClient(secretKey).rawRequest('GET', '/v1/balance_settings');
+    return reserveFromBalanceSettings(settings);
+  } catch {
+    return { reserveCzk: null, payoutInterval: null };
+  }
 }
 
 // Tajemství webhooku pro připojené účty. Server si webhook ve Stripu založí sám
@@ -14918,17 +14946,24 @@ async function orgEmailSettingsPayload(orgId) {
 
 // ── Výplaty trenérům ze Stripu klubu ─────────────────────────────────────────
 // Správce klubu vloží klíč svého Stripe účtu. Klíč se nikdy nevrací zpět, jen konec.
-async function orgPayoutStripePayload(orgId, { inspect = true } = {}) {
-  const row = await orgPayoutKeyRow(orgId);
-  if (!row) return { hasKey: false, keyHint: null, connectReady: false, problem: null, problemDetail: null, availableCzk: null, liveMode: stripeLiveMode };
-  const state = inspect ? await inspectPayoutKey(row.secret_key) : { connectReady: false, problem: null, problemDetail: null, availableCzk: null };
+async function orgPayoutStripePayload(org, { inspect = true } = {}) {
+  const row = await orgPayoutKeyRow(org.id);
+  // Číslo Stripe účtu klubu není tajné; admin ho vkládá do zprávy pro podporu Stripu.
+  const paymentsAccountId = optionalString(org?.stripe_connect_account_id) || null;
+  if (!row) {
+    return { hasKey: false, keyHint: null, accountId: paymentsAccountId, connectReady: false, problem: null, problemDetail: null, availableCzk: null, reserveCzk: null, payoutInterval: null, liveMode: stripeLiveMode };
+  }
+  const state = inspect ? await inspectPayoutKey(row.secret_key) : { connectReady: false, problem: null, problemDetail: null, availableCzk: null, reserveCzk: null, payoutInterval: null };
   return {
     hasKey: true,
     keyHint: row.key_hint,
+    accountId: state.accountId || row.stripe_account_id || paymentsAccountId,
     connectReady: state.connectReady,
     problem: state.problem,
     problemDetail: state.problemDetail,
     availableCzk: state.availableCzk,
+    reserveCzk: state.reserveCzk,
+    payoutInterval: state.payoutInterval,
     liveMode: stripeLiveMode,
     updatedAt: row.updated_at,
   };
@@ -14937,7 +14972,7 @@ async function orgPayoutStripePayload(orgId, { inspect = true } = {}) {
 app.get('/api/orgs/payout-stripe', asyncRoute(async (request, response) => {
   requireServices();
   const { org } = await requireOrgAdminWithOrg(request);
-  response.json(await orgPayoutStripePayload(org.id));
+  response.json(await orgPayoutStripePayload(org));
 }));
 
 app.put('/api/orgs/payout-stripe', asyncRoute(async (request, response) => {
@@ -14972,13 +15007,43 @@ app.put('/api/orgs/payout-stripe', asyncRoute(async (request, response) => {
   response.json({
     hasKey: true,
     keyHint: secretKey.slice(-4),
+    accountId: state.accountId || optionalString(org.stripe_connect_account_id) || null,
     connectReady: state.connectReady,
     problem: state.problem,
     problemDetail: state.problemDetail,
     availableCzk: state.availableCzk,
+    reserveCzk: state.reserveCzk,
+    payoutInterval: state.payoutInterval,
     liveMode: stripeLiveMode,
     updatedAt: new Date().toISOString(),
   });
+}));
+
+// Kolik korun má Stripe klubu nechávat ležet na výplaty trenérům. Zbytek dál sám
+// posílá klubu na banku. Nastavuje se ve Stripu klubu jeho klíčem, správce kvůli
+// tomu do Stripu nemusí.
+app.put('/api/orgs/payout-stripe/reserve', asyncRoute(async (request, response) => {
+  requireServices();
+  const { org } = await requireOrgAdminWithOrg(request);
+  const row = await orgPayoutKeyRow(org.id);
+  if (!row) throw httpError('Nejdřív vložte klíč svého Stripu (krok 1).', 409);
+
+  const amountCzk = Math.round(Number(request.body.amountCzk));
+  if (!Number.isFinite(amountCzk) || amountCzk < 0 || amountCzk > 2000000) {
+    throw httpError('Zadejte částku v korunách, nejvýš 2 000 000.', 400);
+  }
+
+  try {
+    await balanceSettingsClient(row.secret_key).rawRequest('POST', '/v1/balance_settings', {
+      payments: { payouts: { minimum_balance_by_currency: { czk: amountCzk > 0 ? amountCzk * 100 : '' } } },
+    });
+  } catch (error) {
+    // Typicky klíč s omezenými právy. Není to chyba správce: admin mu ukáže, kde to ve Stripu nakliká.
+    console.warn(`Club payout reserve failed for ${org.id}:`, error?.type, error?.code, stripeProblemText(error));
+    response.json({ ...(await orgPayoutStripePayload(org)), reserveRefused: true });
+    return;
+  }
+  response.json(await orgPayoutStripePayload(org));
 }));
 
 app.delete('/api/orgs/payout-stripe', asyncRoute(async (request, response) => {
@@ -14987,7 +15052,7 @@ app.delete('/api/orgs/payout-stripe', asyncRoute(async (request, response) => {
   const { error } = await supabase.from('org_payout_stripe_keys').delete().eq('org_id', org.id);
   if (error) throw error;
   orgPayoutClients.delete(org.id);
-  response.json(await orgPayoutStripePayload(org.id));
+  response.json(await orgPayoutStripePayload(org));
 }));
 
 app.get('/api/orgs/email-settings', asyncRoute(async (request, response) => {
