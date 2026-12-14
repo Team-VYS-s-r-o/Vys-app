@@ -878,6 +878,9 @@ Rodič smí napsat **trenérovi svého dítěte** a **podpoře klubu** (admin). 
 - **Dohled (rozhodnutí 14. 12.):** admin klubu konverzace rodič ↔ trenér **čte, ale nepíše do nich** (403). Rodič i trenér
   to mají napsané přímo u vlákna („Konverzaci může číst i vedení klubu“). Chce-li admin rodiči napsat, otevře s ním podporu.
 - **Push** přes `sendExpoPushToProfiles`, text zprávy je rovnou v oznámení (přečte ho i člověk se starší appkou bez chatu).
+  Oznámení **cinká** (`sound: 'default'`, Android kanál `default` s nejvyšší důležitostí, `lib/push.ts`) a nese
+  `data: { type: 'chat', conversationId }`: klepnutí otevře rovnou tu konverzaci (`chat-launcher.tsx`,
+  `useLastNotificationResponse`; funguje až v buildu, který chat obsahuje). Cinká jen tomu, kdo má oznámení povolená.
   Podpora: push dostanou všichni admini klubu. E-mail se neposílá nikdy.
 - Prázdné vlákno (založené, bez zprávy) se v seznamech neukazuje.
 
@@ -887,6 +890,15 @@ pojistka 60 s), `components/chat/chat-screen.tsx` (jedna obrazovka pro obě role
 s počtem nepřečtených). Obrazovky `app/(parent)/chat.tsx` a `app/(coach)/coach-chat.tsx`.
 **Past:** `/zpravy` už patří koordinátorovi (hromadné zprávy kraji). Dvě obrazovky se stejným jménem v různých skupinách
 mají stejnou adresu a po obnovení stránky vyhraje jedna z nich, proto má chat vlastní jména.
+
+**Vzhled seznamu (David 14. 12.: „víc přehledné, podobně jako Instagram, pořád je tam moc textu“):** řádek = kulatá fotka
+nebo iniciály, jméno, šedě křestní jména dětí (`who`), jeden řádek náhledu a čas. „Nezaplaceno“ oranžově jen tam, kde to
+platí (`due`). Místo, vstupy a telefon do seznamu nepatří: trenér je má v hlavičce vlákna (dítě · místo, pod tím platba),
+klepnutí na hlavičku rozbalí podrobnosti, telefon je tlačítko vpravo. Náhled se krátí na celá slova podle šířky řádku
+(`previewChars` z `onLayout`), ne přes `numberOfLines`. Pole `who`, `due`, `photoUrl`, `orgName` posílá server.
+**Fotky trenérů:** server posílá jen cestu `/api/public/coaches/<id>/photo` (`chatCoachPhotos`), obrázek sám je v DB jako
+`data:` URL a do seznamu nesmí; klient cestu doplní o adresu API (`chatPhotoUrl`, v adminu `adminChatPhotoUrl`). Rodiče
+fotky nemají, mají iniciály. Název klubu u „Podpora“ vidí jen rodič s dětmi ve více klubech.
 
 **Admin** (`aplikacevys.cz`): `src/components/admin/admin-chat.tsx` — záložky Podpora a Trenéři a rodiče, vlevo seznam
 s dětmi a platbou, vpravo vlákno s kartou „kdo píše“, „Napsat rodiči“ (admin může začít první), kulička v menu
