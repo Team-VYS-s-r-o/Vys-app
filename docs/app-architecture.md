@@ -118,8 +118,14 @@ Na web teamvys.cz se workshop klubu nedostane (`/api/public/products` vrací jen
   databáze (bod 20 v kapitole 6).
 - **Děti z workshopu u trenéra (od 15. 12. 2026):** appka → Svěřenci → Workshop, `hooks/use-coach-workshops.ts` (děti se
   zaplacenou vstupenkou na workshopech trenéra, přiřazeného i zapsaného, do 30 dnů po konci). Schválně mimo
-  `use-coach-wards.ts`, odkud bere děti docházka kroužků. Lístek na workshop (`digital_passes.pass_kind = 'workshop'`)
-  se nikde nesčítá se vstupy na kroužek.
+  `use-coach-wards.ts`, odkud bere děti docházka kroužků.
+- **Lístek není permanentka (od 15. 12. 2026):** v `digital_passes` leží čtyři druhy (`pass_kind`): `course`, `membership`,
+  `workshop` a `camp`. Docházka kroužku (čtečka, ruční i zpětný zápis, smazání zápisu) zná jen první dva. Lístek se u vstupu
+  na akci jen ukáže a nikdy se neodečítá; do té doby ho docházka ve stejné hale brala místo permanentky. Kdo z tabulky
+  počítá vstupy nebo permanentky, musí lístky vynechat: server `isTicketPass()`, appka `isTicketKind()`.
+  Lístek dítěti nezapíše kroužek a workshop ho neoznačí jako platící, jinak by mu zmizela první lekce zdarma. To pravidlo je
+  na dvou místech, **měnit obojí naráz**: server `syncParticipantPaidPurchases()` a spouštěč
+  `teamvys_sync_paid_purchase_side_effects` (migrace `20261215190000_ticket_is_not_course_pass.sql`).
 
 **Slevové kódy (od 15. 12. 2026):** `checkoutDiscount()` v `server.js`. Nejdřív výhra z automatu (`gameVoucherDiscount`), pak
 obecné kódy podle konce (`…-KROUZEK-20`, `…-WORKSHOP-15`, `rewardDiscountRules`). Ty platí **jen u Team VYS**: zná je každý a jdou
@@ -506,8 +512,11 @@ kartičky. `teamvys_update_nfc_settings()` / `teamvys_update_org_name()` — zá
     Zápis docházky trenéra jde jen v okně trénink ± 15 minut a s GPS do 300 m; mimo okno ji doplní koordinátor nebo admin
     (trenér jim od 15. 12. 2026 pošle den z appky, viz „Zapomenutá docházka“ na konci).
 20. **Kdo trénuje který kroužek nebo workshop = `products.coach_ids` (přiřadil admin nebo koordinátor) ∪ `coach_sessions`
-    (zapsal se sám v aplikaci).** Zapsaný se do `coach_ids` schválně nepíše: podle toho pole ukazují trenéra rodičům appka i web.
-    Od 15. 12. 2026 to drží pohromadě databáze (migrace `20261215170000_product_coaches_sync.sql`), ať píše kdokoli:
+    (zapsal se sám v aplikaci).** Podle `coach_ids` ukazují trenéra rodičům appka i web, proto zápis v aplikaci schváleného
+    trenéra rovnou přiřadí (Davidovo rozhodnutí 15. 12. 2026; předtím rodiče u 10 z 16 kroužků neviděli nikoho).
+    Od 15. 12. 2026 to drží pohromadě databáze (migrace `20261215170000_product_coaches_sync.sql`
+    a `20261215191000_signed_coach_is_assigned.sql`), ať píše kdokoli:
+    - trenér se v aplikaci zapíše (`teamvys_coach_session_signed`, jen nový řádek) → přibude do `coach_ids` u obou variant kroužku;
     - změna `coach_ids` (spouštěč `teamvys_product_coaches_sync`) přiřazenému založí trénink v `coach_sessions` a místo
       v `assigned_courses`, odebranému je smaže, i když si řádek založil sám. Jiný čas kroužku přepíše i čas tréninku;
     - trenér se v aplikaci odhlásí (`teamvys_coach_session_left`) → zmizí i z `coach_ids`;
@@ -517,10 +526,12 @@ kartičky. `teamvys_update_nfc_settings()` / `teamvys_update_org_name()` — zá
     Ze serveru se trenéři mění jen přes `teamvys_change_product_coaches(produkt, přidat, odebrat)`, upraví obě varianty kroužku.
     Endpointy `POST /api/admin/products/:id/coaches` a `POST /api/coordinator/products/:id/coaches` berou
     `{ coachIds, previousCoachIds }` a ukládají jen rozdíl, takže si dva lidé změny nepřepíšou; starší appka posílá jen `coachIds`.
-    Zapsané bez přiřazení vrací `teamvys_signed_coaches(klub)`, jen schválené. `/api/coordinator/overview` je přidává rovnou
+    Zapsané bez přiřazení vrací `teamvys_signed_coaches(klub)`, jen schválené. Zbývá jako výjimka: kdo se zapsal dřív, než
+    kroužek na tom místě a čase vznikl nebo než ho klub schválil. `/api/coordinator/overview` je přidává rovnou
     do `coach_ids`, admin si je skládá sám (`withSignedCoaches`, štítek „zapsáno v aplikaci“, klepnutím se přiřadí).
     Koordinátor má v jedné kartě všechny hodiny stejného názvu a místa (Písečná 16:00 a 17:00): trenéry ukazuje za všechny
     a změnu posílá pro každou zvlášť.
+    Zamítnutý trenér může v `coach_ids` zůstat, rodič ho nevidí: `/api/public/coaches` i `/api/parent/coaches` vrací jen schválené.
 21. **`parent_payments.status`** smí být `paid` | `due` | `overdue` | `refunded` (poslední až od 8. 12. 2026 — do té doby
     check constraint zápis `refunded` tiše odmítal a vrácené platby zůstávaly `paid`). Vratka ve Stripe dashboardu se do
     systému propíše sama přes webhook `charge.refunded` (nákup `Stornováno`, permanentka smazaná, e-mail rodiči).
@@ -1009,7 +1020,7 @@ tréninku; trenér uvidí jen svoje, admin všechny a rodič taky svoje“).** N
   podle `coach_ids` ∪ `coach_sessions` jako `město · místo`, jen schválení trenéři) proti `participants.active_course` /
   `extra_courses`. Když dítě z kroužku odejde, konverzace zůstane ke čtení, psát už nejde. Cizí konverzace vrací 404.
 - **Karta „kdo píše“** (`chatContext`, `chatChildSummaries`): děti, místa, „Zaplaceno / Nezaplaceno / Permanentka vyčerpaná“,
-  „Zbývá X z Y vstupů“ nebo „Členství do …“ z `digital_passes` (workshopové vstupenky se nepočítají), telefon rodiče.
+  „Zbývá X z Y vstupů“ nebo „Členství do …“ z `digital_passes` (lístky na workshop a tábor se nepočítají), telefon rodiče.
   Trenér vidí jen děti ze svých kroužků a nevidí e-mail. Admin vidí všechny děti rodiče, e-mail a posledních 5 nákupů.
   U vlákna s trenérem vidí admin jeho fotku, telefon, e-mail a místa, kde trénuje.
 - **Dohled (rozhodnutí 14. 12.):** admin klubu konverzace rodič ↔ trenér **čte, ale nepíše do nich** (403). Rodič i trenér
