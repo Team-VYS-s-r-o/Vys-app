@@ -154,7 +154,7 @@ Ověřeno 12. 12. na testovací externí organizaci: všechny dotčené tabulky 
 | Koordinátoři a kraje | `module_coordinators` | Admin: Uživatelé → Koordinátoři, záložka Koordinátoři ve Výplatách, filtr krajů, barvy koordinátorů, kraj ve formuláři produktu. Appka: koordinátor vidí jen vysvětlení „Koordinátoři jsou v klubu vypnutí“ (bez lišty, přímé odkazy vedou na něj). Server: koordinátorské endpointy vrací 403. |
 | Profil dítěte (tři stavy) | `shared_mascots`, `shared_leaderboard`, `shared_game`, `shared_arenas`, `shared_attendance_quest_map` | `childProfileMode()`: **simple** = všech pět vypnuto (Přehled se jménem a dalším tréninkem, Docházka = „Moje tréninky“, bez HUD). **rewards** = maskoti + žebříček (klubíčka, bedny s maskoty bez karet a granulí, žebříček klubíček). **game** = všech pět (souboj, automat, arény, trofeje, kamarádi, Cesta). Záložka Cesta (`rewards.tsx`) jen při `shared_attendance_quest_map`. Sekce Hra v adminu jen v `game`. |
 | NFC kartičky | `module_nfc` | Admin: sekce NFC kartičky. Appka: čip v permanentce, NFC sken u trenéra, záloha za kartičku. Docházka jde jen ručně, QR zůstává pro první lekci a vstupenky. Server: `nfcCardStateForParticipant` vrací `enabled: false`, upomínky kartiček 409, forgot-card a nfc-bonus-entry `sent: false, reason: 'module-off'`. `attendance_coins_nfc_only` platí jen se zapnutým NFC (migrace `20261212203000_module_nfc_manual_attendance.sql`). |
-| Chat s rodiči a trenéry | `module_chat` | Výchozí zapnuto (VYS i nové kluby). Admin: sekce Chat. Appka: tlačítko Zprávy u rodiče a trenéra, obrazovky `chat` a `coach-chat`. Server: `/api/chat/*` vrací `enabled: false` a psaní 403. Zprávy se nemažou. Popis v sekci „Chat“ na konci. |
+| Chat s rodiči a trenéry | `module_chat` | Výchozí zapnuto (VYS i nové kluby). Admin: sekce Chat. Appka: tlačítko Zprávy u rodiče a trenéra, obrazovky `/chat`, `/chat/konverzace` a `/chat/nova` (stará `/coach-chat` jen přesměruje). Server: `/api/chat/*` vrací `enabled: false` a psaní 403. Zprávy se nemažou. Popis v sekci „Chat“ na konci. |
 | Tábory | `trainer_camps` | Prodej a docházka táborů. |
 | Workshopy | `trainer_workshop_registration` | Prodej vstupenek a docházka workshopů. |
 
@@ -257,7 +257,7 @@ na Express.
 | `products` | Produkty | kroužky / tábory / workshopy, ceny, trenéři, dokumenty |
 | `documents` | Dokumenty | šablony PDF, DPP šablony |
 | `messages` | Zprávy | broadcasty rodičům i trenérům |
-| `chat` | Chat | záložky Rodiče a Trenéři (admin odpovídá jako podpora klubu), v Trenérech dole zprávy trenérů s rodiči (jen čtení); `admin-chat.tsx` |
+| `chat` | Chat | jedno okno přes celou výšku: vlevo záložky Rodiče a Trenéři (admin odpovídá jako podpora klubu), vpravo konverzace; v Trenérech dole zprávy trenérů s rodiči (jen čtení); `admin-chat.tsx` |
 | `voting` | Hlasování | triky týdne (jen VYS) |
 | `coaches` | Trenéři | profily, schvalování, DPP, docházka, XP, finance |
 | `coordinators` | Koordinátoři | regionální koordinátoři a provize |
@@ -296,8 +296,9 @@ sekce „Expo SDK 57 + Xcode 27“.
 | Skupina | Role | Obrazovky |
 |---|---|---|
 | `(tabs)` | **dítě** | home, tricks, rewards, dochazka, souboj (skrytá, spouští ji FIGHT u arény; hra kočka vs pes, `lib/battle/engine.ts`), leaderboard, tutorials |
-| `(parent)` | **rodič** | rodic, deti, platby, organizace, profil, chat (skrytá, otevírá ji tlačítko vedle zvonečku) |
-| `(coach)` | **trenér** | coach, attendance, qr, wards, ward-detail, coach-leaderboard, coach-profile, coach-games, coach-inspiration, participant-search, coach-chat (skrytá, tlačítko v hlavičce) |
+| `(parent)` | **rodič** | rodic, deti, platby, organizace, profil |
+| `(coach)` | **trenér** | coach, attendance, qr, wards, ward-detail, coach-leaderboard, coach-profile, coach-games, coach-inspiration, participant-search, coach-chat (skrytá, jen přesměruje na `/chat`) |
+| `chat` | **rodič, trenér, správce** | index (seznam), konverzace (`?id=`), nova (komu napsat); mimo záložky, bez spodní lišty, tlačítko Zprávy u zvonečku / v hlavičce |
 | `(koordinator)` | **koordinátor** | koordinator, krouzky, dochazka, treneri, navrhy, ukoly, zpravy, vyplaty |
 
 Mimo skupiny: `sign-in`, `index`, `qr-claim` (vázání dítěte QR kódem, bez loginu), `spots` (mapa).
@@ -909,15 +910,26 @@ nepřečtených a chat se otevře na té, kde něco čeká.
   cinkal dál prvnímu. Samotné odhlášení token nemaže, oznámení chodí starému účtu, dokud se nepřihlásí někdo jiný.
 - Prázdné vlákno (založené, bez zprávy) se v seznamech neukazuje.
 
-**Appka** (`vys-aplikace`): `lib/chat-api.ts`, `hooks/use-chat.ts` (jeden Realtime kanál, obnova při návratu do popředí,
-pojistka 60 s), `components/chat/chat-screen.tsx` (jedna obrazovka pro rodiče, trenéra i správce; které záložky kdo má, je
-v `CHAT_TABS` a `chatTabOf` v `lib/chat-api.ts`, záložku drží parametr `?zalozka=podpora|rodice|treneri` a otevřené vlákno
-`?konverzace=`; záložky jsou `components/animated/segmented.tsx` s počtem v poli `badge`; systémové Zpět
-na Androidu zavře vlákno, ne celé Zprávy), `components/chat/chat-launcher.tsx` (rodič: tlačítko vedle zvonečku, trenér:
-v hlavičce; kulička s počtem nepřečtených). Obrazovky `app/(parent)/chat.tsx` a `app/(coach)/coach-chat.tsx`.
+**Appka** (`vys-aplikace`, nový vzhled 15. 12. 2026, commit `ed40ecec`; David: „ten design chatového prostředí se mi
+nelíbí, ať v chatu není ten bar dole a chybí nenápadná šipka zpět“): `lib/chat-api.ts`, `hooks/use-chat.ts` (sdílený stav
+přes `useSyncExternalStore`: seznam, nepřečtené, vlákna a rozepsané zprávy; jeden Realtime kanál, obnova při návratu do
+popředí, pojistka 60 s; po odhlášení nebo přihlášení jiného účtu se všechno zahodí), `lib/chat-format.ts` (časy, skupiny
+zpráv, texty), `lib/chat-routes.ts` (adresy a cesta zpět). Které záložky kdo má, je v `CHAT_TABS` a `chatTabOf`
+v `lib/chat-api.ts`. Chat je vlastní skupina `app/chat/` **mimo záložky**, takže v něm není spodní lišta:
+`/chat` (seznam, záložku drží `?zalozka=podpora|rodice|treneri`), `/chat/konverzace?id=` a `/chat/nova?zalozka=` (komu
+napsat; rodič tam nemá co dělat a skončí v seznamu). Šipka zpět je obyčejná šipka bez kolečka: ze seznamu vede tam, odkud
+člověk přišel (po obnovení stránky na přehled role), z konverzace na seznam do stejné záložky. Konverzace z oznámení se
+otevře nad seznamem (`openChatThread(…, 'notification')` = `withAnchor`), výběr komu napsat se po založení konverzace
+nahradí (zpět vede rovnou na seznam). Stará adresa `/coach-chat` jen přesměruje na `/chat`. Obrazovky skládají
+`components/chat/` (`chat-list`, `chat-thread`, `chat-bubble`, `chat-composer`, `chat-details`, `chat-compose`,
+`chat-rows`, `chat-ui`); tlačítko Zprávy je `chat-launcher.tsx` (rodič vedle zvonečku, trenér v hlavičce).
+**Past (Reanimated na webu):** `entering` u prvku, který se potom překreslí, mu v prohlížeči nechá `position: absolute`
+s pevnou výškou a další zpráva se přes něj překryje. Co zůstává a mění se, animovat vlastní hodnotou (`Appear`
+v `chat-ui.tsx`), ne přes `entering`.
 **Past:** `/zpravy` už patří koordinátorovi (hromadné zprávy kraji). Dvě obrazovky se stejným jménem v různých skupinách
-mají stejnou adresu a po obnovení stránky vyhraje jedna z nich, proto má chat vlastní jména.
-**Správce klubu v appce** se přihlašuje do trenérské části, takže chat otevírá stejným tlačítkem na `/coach-chat`. Má tam
+mají stejnou adresu a po obnovení stránky vyhraje jedna z nich, proto je chat jen v `app/chat/`
+(`app/(parent)/chat.tsx` je smazaná).
+**Správce klubu v appce** se přihlašuje do trenérské části a chat otevírá stejným tlačítkem. Má tam
 záložky Rodiče | Trenéři, vidí jména lidí, kteří klubu píšou, a odpovídá za podporu. Kdo se dívá, bere obrazovka z odpovědi
 serveru (`overview.role`), přihlášení je jen odhad, než seznam dorazí. „Napsat …“ ukáže prvních 40 jmen, zbytek najde hledání.
 
@@ -925,15 +937,21 @@ serveru (`overview.role`), přihlášení je jen odhad, než seznam dorazí. „
 nebo iniciály, jméno, šedě křestní jména dětí (`who`), jeden řádek náhledu a čas. „Nezaplaceno“ oranžově jen tam, kde to
 platí (`due`). Místo, vstupy a telefon do seznamu nepatří: trenér je má v hlavičce vlákna (dítě · místo, pod tím platba),
 klepnutí na hlavičku rozbalí podrobnosti, telefon je tlačítko vpravo. Náhled se krátí na celá slova podle šířky řádku
-(`previewChars` z `onLayout`), ne přes `numberOfLines`. Pole `who`, `due`, `photoUrl`, `orgName` posílá server.
+(šířka z `onLayout`), ne přes `numberOfLines`. Počet nepřečtených je jen fialové číslo, bez kolečka. Chyba odeslání
+se ukáže jednou, pod zprávou, i s důvodem od serveru. Pole `who`, `due`, `photoUrl`, `orgName` posílá server.
 **Fotky trenérů:** server posílá jen cestu `/api/public/coaches/<id>/photo` (`chatCoachPhotos`), obrázek sám je v DB jako
 `data:` URL a do seznamu nesmí; klient cestu doplní o adresu API (`chatPhotoUrl`, v adminu `adminChatPhotoUrl`). Rodiče
 fotky nemají, mají iniciály. Název klubu u „Podpora“ vidí jen rodič s dětmi ve více klubech.
 
-**Admin** (`aplikacevys.cz`): `src/components/admin/admin-chat.tsx` — záložky Rodiče a Trenéři, vlevo seznam, vpravo vlákno
-s kartou „kdo píše“, „Napsat rodiči“ / „Napsat trenérovi“ (admin může začít první), kulička v menu
-(`useAdminChatUnread` → `pendingFor('chat')`). Dohled je v záložce Trenéři dole pod rozbalovacím řádkem „Zprávy trenérů
-s rodiči“. Vypnutý modul sekci schová (`hiddenSectionsFor`).
+**Admin** (`aplikacevys.cz`, nový vzhled 15. 12. 2026, commit `039b5ee`): `src/components/admin/admin-chat.tsx` — jedno
+okno přes celou výšku obrazovky (`useFillHeight`; seznam i zprávy se posouvají uvnitř, pole na psaní je vždy vidět). Vlevo
+záložky Rodiče a Trenéři s klouzající čárou, hledání a tužka „Napsat rodiči“ / „Napsat trenérovi“ (výběr se otevře místo
+seznamu; admin může začít první). Vpravo konverzace: v hlavičce kdo píše, děti, kam chodí a jestli mají zaplaceno,
+klepnutí na jméno ukáže kontakt, vstupy a poslední nákupy (Esc zavře). Pole na psaní na jeden řádek, Enter odešle,
+Shift + Enter nový řádek, rozepsaný text drží podle konverzace. Na telefonu je vidět seznam, nebo konverzace se šipkou
+zpět. Nic se samo neotevírá (otevření označí přečtené). Kulička v menu (`useAdminChatUnread` → `pendingFor('chat')`).
+Dohled je v záložce Trenéři dole pod rozbalovacím řádkem „Zprávy trenérů s rodiči“ (jen čtení, dole „Napsat rodiči“ /
+„Napsat trenérovi“). Vypnutý modul sekci schová (`hiddenSectionsFor`).
 
 **Ukázka:** appka `lib/demo/demo-chat.ts`, admin `src/lib/demo/demo-chat.ts`. Hotové konverzace a po odeslání zprávy
 automatická odpověď, která sama říká, že je ukázková. Data ukázky appky a adminu nejsou propojená.
@@ -948,6 +966,7 @@ záložek**, build vznikl před nimi; ty přijdou s dalším buildem. Trenér v 
 a poprvé jí napíše přes „Napsat rodiči“, kde je první (ověřeno 15. 12.: obrazovky z 1.0.14 s daty nového serveru). Správce
 v 1.0.14 vidí jeden seznam se jmény rodičů i trenérů. Odpovědi
 serveru proto neměnit tak, aby jim 1.0.14 nerozuměla. Kdo má starší verzi, dostává push s textem zprávy a odpoví na webu appky.
+Nový vzhled z 15. 12. (bez spodní lišty, `/chat/…`) je na webu appky hned, do telefonů přijde s buildem po 1.0.14.
 
 **Co chybí / na příště:** přílohy a fotky chat neumí; koordinátor v chatu není; staré zprávy se samy nemažou
 (dobu uchování a zmínku v podmínkách a GDPR řeší chat Úřední).
