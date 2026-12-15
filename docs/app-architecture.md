@@ -114,7 +114,17 @@ Na web teamvys.cz se workshop klubu nedostane (`/api/public/products` vrací jen
 - **Proběhlý workshop** se rodičům nenabízí (server by nákup stejně odmítl), trenérovi se nepočítá mezi
   volné a v adminu (Trenéři i Docházka) není „neúplný“.
 - **Zápis trenéra** je řádek `coach_sessions` `coach-workshop-<trenér>-<produkt>`. Klub posílá appka
-  a od migrace `20261215150000` ho databáze doplní i sama (bod 37 v kapitole 6).
+  a od migrace `20261215150000` ho databáze doplní i sama (bod 37 v kapitole 6). Přiřazenému trenérovi ho založí
+  databáze (bod 20 v kapitole 6).
+- **Děti z workshopu u trenéra (od 15. 12. 2026):** appka → Svěřenci → Workshop, `hooks/use-coach-workshops.ts` (děti se
+  zaplacenou vstupenkou na workshopech trenéra, přiřazeného i zapsaného, do 30 dnů po konci). Schválně mimo
+  `use-coach-wards.ts`, odkud bere děti docházka kroužků. Lístek na workshop (`digital_passes.pass_kind = 'workshop'`)
+  se nikde nesčítá se vstupy na kroužek.
+
+**Slevové kódy (od 15. 12. 2026):** `checkoutDiscount()` v `server.js`. Nejdřív výhra z automatu (`gameVoucherDiscount`), pak
+obecné kódy podle konce (`…-KROUZEK-20`, `…-WORKSHOP-15`, `rewardDiscountRules`). Ty platí **jen u Team VYS**: zná je každý a jdou
+použít pořád dokola. Klub dává slevu jen jako odměnu na herní cestě (`clubRewardDiscount`: kód `CESTA-KROUZEK-<%>`, odměna zapnutá
+v Hře, dítě nebo sourozenec ji vyzvedli a ještě nepoužili).
 
 #### Stripe tok — pořadí je důležité
 
@@ -493,11 +503,20 @@ kartičky. `teamvys_update_nfc_settings()` / `teamvys_update_org_name()` — zá
     dvou polí — do 7. 12. 2026 třetí trenér trénink mezi dnešními neviděl a nešla mu zapsat docházka
     (Hradec Králové, Šumperk; čtyři trenéři Jeseník a Písečná). Opraveno ve webu 8. 12. a v buildu 1.0.13 (iOS 51 / Android 45).
     Zápis docházky trenéra jde jen v okně trénink ± 15 minut a s GPS do 300 m; mimo okno ji doplní koordinátor nebo admin.
-20. **Kdo trénuje který kroužek = `products.coach_ids` ∪ `coach_sessions`.** `coach_ids` plní jen ruční přiřazení v adminu;
-    trenér, který se přidá v aplikaci, a kroužky založené koordinátorem mají jen řádky v `coach_sessions`. Každý přehled
-    trenérů podle kroužků proto musí číst obojí (admin: `buildCoachPlacementGroups` + `coachSessionMatchesProduct`,
-    `buildSharedTrainingSlots`). Do 8. 12. 2026 admin → Trenéři → Kroužky podle míst četl jen `coach_ids` a kroužky bez
-    trenéra schovával — chyběl Hradec Králové, Brandýs, Vyškov, Prostějov, Vršovice.
+20. **Kdo trénuje který kroužek nebo workshop = `products.coach_ids` (přiřadil admin nebo koordinátor) ∪ `coach_sessions`
+    (zapsal se sám v aplikaci).** Zapsaný se do `coach_ids` schválně nepíše: podle toho pole ukazují trenéra rodičům appka i web.
+    Od 15. 12. 2026 to drží pohromadě databáze (migrace `20261215170000_product_coaches_sync.sql`), ať píše kdokoli:
+    - změna `coach_ids` (spouštěč `teamvys_product_coaches_sync`) přiřazenému založí trénink v `coach_sessions` a místo
+      v `assigned_courses`, odebranému je smaže, i když si řádek založil sám. Jiný čas kroužku přepíše i čas tréninku;
+    - trenér se v aplikaci odhlásí (`teamvys_coach_session_left`) → zmizí i z `coach_ids`;
+    - který trénink patří ke kterému kroužku, určuje `teamvys_coach_row_fits()` (id kroužku v id řádku, jinak město + hala + den + začátek;
+      `-15` je tentýž kroužek). Admin má stejné pravidlo v `productsForCoachSession()`, **měnit obojí naráz**.
+
+    Ze serveru se trenéři mění jen přes `teamvys_change_product_coaches(produkt, přidat, odebrat)`, upraví obě varianty kroužku.
+    Endpointy `POST /api/admin/products/:id/coaches` a `POST /api/coordinator/products/:id/coaches` berou
+    `{ coachIds, previousCoachIds }` a ukládají jen rozdíl, takže si dva lidé změny nepřepíšou; starší appka posílá jen `coachIds`.
+    Zapsané bez přiřazení vrací `teamvys_signed_coaches(klub)`, jen schválené. `/api/coordinator/overview` je přidává rovnou
+    do `coach_ids`, admin si je skládá sám (`withSignedCoaches`, štítek „zapsáno v aplikaci“, klepnutím se přiřadí).
 21. **`parent_payments.status`** smí být `paid` | `due` | `overdue` | `refunded` (poslední až od 8. 12. 2026 — do té doby
     check constraint zápis `refunded` tiše odmítal a vrácené platby zůstávaly `paid`). Vratka ve Stripe dashboardu se do
     systému propíše sama přes webhook `charge.refunded` (nákup `Stornováno`, permanentka smazaná, e-mail rodiči).
