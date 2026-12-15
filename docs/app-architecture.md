@@ -332,7 +332,10 @@ drží docházku dětí v modulové cache; nově ji dorovnává (`refreshChildAt
 `child_attendance_records` (kanál `coach-child-attendance`), při návratu appky do popředí (`AppState`) a při
 otevření záložky Docházka (`useFocusEffect`). Dřív se docházka načetla jen jednou při startu → trenér neviděl
 děti načtené kolegou (ani sebou z jiného zařízení), dokud appku nezabil. Záznamy se slučují podle jmen dětí,
-takže čerstvé lokální načtení se nepřepíše starší verzí ze serveru.
+takže čerstvé lokální načtení se nepřepíše starší verzí ze serveru. **Od 15. 12. 2026 rozhoduje server:** navíc v telefonu
+zůstane jen sken čekající na signál a zápis starý nejvýš minutu, který server ještě nepotvrdil (`localEntries`). Koho server
+nemá, toho smazal admin nebo koordinátor, a trenérovi zmizí taky. Starší buildy si smazané dítě nechají do restartu appky
+a „Dnes už je docházka zapsaná“ ho nepustí zapsat znovu.
 
 **Tutoriál:** `components/onboarding/spotlight-tour.tsx` (`SpotlightTour`) — karta nad spodní lištou a kolečko se šipkou nad
 popisovanou záložkou. Kreslí se **uvnitř layoutu role, ne v Modalu** (stejné souřadnice jako lišta; v telefonním shellu na PC
