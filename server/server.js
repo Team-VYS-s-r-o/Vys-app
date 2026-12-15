@@ -3988,7 +3988,7 @@ async function freeLessonSameChildIds(participant, identityKey) {
 // Najde vstupenku dítěte: nejdřív podle záznamu, pak podle totožnosti. Využitá
 // má přednost — jakmile dítě jednou přišlo, další QR už nedostane.
 async function findFreeLessonClaim(participant, identityKey) {
-  const columns = 'id,code,status,used_at,participant_id,identity_key';
+  const columns = 'id,code,status,used_at,participant_id,identity_key,rating';
   const { data: own, error: ownError } = await supabase
     .from('free_lesson_claims').select(columns).eq('participant_id', participant.id).maybeSingle();
   if (ownError) throw ownError;
@@ -4010,12 +4010,47 @@ async function findFreeLessonClaim(participant, identityKey) {
 async function loadFreeLessonParticipant(participantId) {
   const { data: participant, error } = await supabase
     .from('participants')
-    .select('id,first_name,last_name,date_of_birth,org_id')
+    .select('id,first_name,last_name,date_of_birth,org_id,parent_profile_id')
     .eq('id', participantId)
     .maybeSingle();
   if (error) throw error;
   if (!participant) throw httpError('Účastník nenalezen.', 404);
   return participant;
+}
+
+// ── Hodnocení první lekce od rodiče nebo účastníka ──────────────────────────
+// David 15. 12. 2026: kdo přijde na první lekci zdarma, má celý den na to dát jí 1–10 bodů a dobrovolný komentář.
+// Den se počítá jako 24 hodin od chvíle, kdy trenér načetl QR. Hodnocení leží přímo u vstupenky
+// (free_lesson_claims.rating…), takže jedna lekce = jedno hodnocení. S teploměrem trenérů (training_ratings)
+// se nemíchá: tam trenér hodnotí vlastní trénink a má za to odměnu.
+// Kdo ho vidí: správce, koordinátor kraje s oprávněním training_ratings, trenér, který QR načetl, a všichni, kdo na
+// tom místě učí. QR totiž ke kroužku přiřazené není, místo je to, které měl trenér při načtení vybrané.
+const FREE_LESSON_RATING_HOURS = 24;
+const FREE_LESSON_COMMENT_MAX = 500;
+
+function freeLessonRatingState(claim) {
+  const usedAt = claim?.status === 'used' ? Date.parse(claim.used_at || '') : NaN;
+  if (Number.isNaN(usedAt)) return null;
+  const until = usedAt + FREE_LESSON_RATING_HOURS * 3600 * 1000;
+  return { open: !claim.rating && until > Date.now(), until: new Date(until).toISOString(), value: claim.rating || null };
+}
+
+// Trenérovi, který QR načetl, a všem schváleným trenérům toho místa cinkne telefon. Hodnocení už je uložené,
+// takže výpadek oznámení nesmí rodiči vrátit chybu.
+async function notifyCoachesAboutFreeLessonRating(claim, participant) {
+  try {
+    const recipients = new Set(claim.used_by_coach_id ? [claim.used_by_coach_id] : []);
+    if (claim.used_location) {
+      for (const [coachId, places] of await chatCoachPlaceMap(claim.org_id)) {
+        if (places.has(claim.used_location)) recipients.add(coachId);
+      }
+    }
+    const who = [String(participant.first_name || '').trim(), claim.used_location ? chatPlaceTitle(claim.used_location) : ''].filter(Boolean).join(', ');
+    const comment = claim.rating_comment ? `: ${chatPushPreview(claim.rating_comment)}` : '';
+    await sendExpoPushToProfiles(Array.from(recipients), `První lekce: ${claim.rating} z 10`, `${who}${comment}`, { type: 'free-lesson-rating' });
+  } catch (error) {
+    console.error('Free lesson rating push failed:', error instanceof Error ? error.message : error);
+  }
 }
 
 // Stav vstupenky bez vedlejších účinků — appka podle něj vstupenku ukáže,
@@ -4030,7 +4065,7 @@ app.get('/api/participant/free-lesson/status', asyncRoute(async (request, respon
   const identityKey = freeLessonIdentityKey(participant);
   const claim = await findFreeLessonClaim(participant, identityKey);
   if (claim?.status === 'used') {
-    response.json({ claim: { code: claim.code, status: 'used', usedAt: claim.used_at }, eligible: false });
+    response.json({ claim: { code: claim.code, status: 'used', usedAt: claim.used_at }, eligible: false, rating: freeLessonRatingState(claim) });
     return;
   }
   const paid = await participantHasPaidPurchase(await freeLessonSameChildIds(participant, identityKey));
@@ -4080,6 +4115,43 @@ app.post('/api/participant/free-lesson/claim', asyncRoute(async (request, respon
     throw insertError;
   }
   response.status(201).json({ code: inserted.code, status: inserted.status });
+}));
+
+// Hodnocení první lekce: 1–10 bodů a dobrovolný komentář, jednou a do 24 hodin od načtení QR. Smí jen rodič dítěte
+// nebo účastník sám za sebe (assertParticipantAccessible tu nestačí, pustí i správce a dítě bez rodiče komukoli).
+app.post('/api/participant/free-lesson/rating', asyncRoute(async (request, response) => {
+  requireServices();
+  const actor = await requireAuthenticatedProfile(request);
+  const participantId = requiredString(request.body.participantId, 'participantId');
+  const rating = Number(request.body.rating);
+  if (!Number.isInteger(rating) || rating < 1 || rating > 10) throw httpError('Vyber 1 až 10 bodů.', 400);
+  const comment = optionalString(request.body.comment);
+  if (comment && comment.length > FREE_LESSON_COMMENT_MAX) throw httpError(`Komentář může mít nejvýš ${FREE_LESSON_COMMENT_MAX} znaků.`, 400);
+
+  const participant = await loadFreeLessonParticipant(participantId);
+  if (participant.id !== actor.id && participant.parent_profile_id !== actor.id) {
+    throw httpError('Hodnotit může jen rodič dítěte nebo účastník sám.', 403);
+  }
+
+  const claim = await findFreeLessonClaim(participant, freeLessonIdentityKey(participant));
+  const state = freeLessonRatingState(claim);
+  if (!state) throw httpError('Hodnotit půjde, až trenér na tréninku načte QR první lekce.', 409);
+  if (state.value) throw httpError('Tahle lekce už hodnocení má. Děkujeme!', 409);
+  if (!state.open) throw httpError('Hodnotit šlo jeden den po lekci a ten už uplynul.', 409);
+
+  const { data: saved, error } = await supabase
+    .from('free_lesson_claims')
+    .update({ rating, rating_comment: comment, rated_at: new Date().toISOString(), rated_by: actor.id })
+    .eq('id', claim.id)
+    .eq('status', 'used')
+    .is('rating', null)
+    .select('id,org_id,used_location,used_by_coach_id,rating,rating_comment')
+    .maybeSingle();
+  if (error) throw error;
+  if (!saved) throw httpError('Tahle lekce už hodnocení má. Děkujeme!', 409);
+
+  await notifyCoachesAboutFreeLessonRating(saved, participant);
+  response.status(201).json({ rating: { open: false, until: state.until, value: saved.rating } });
 }));
 
 async function loadFreeLessonClaim(code) {
@@ -4176,7 +4248,7 @@ app.get('/api/staff/free-lessons', asyncRoute(async (request, response) => {
 
   const { data: claims, error } = await supabase
     .from('free_lesson_claims')
-    .select('id,code,status,participant_id,created_at,used_at,used_location,used_by_coach_id')
+    .select('id,code,status,participant_id,created_at,used_at,used_location,used_by_coach_id,rating,rating_comment')
     .eq('org_id', orgId)
     .eq('status', 'used')
     .order('used_at', { ascending: false })
@@ -4239,10 +4311,65 @@ app.get('/api/staff/free-lessons', asyncRoute(async (request, response) => {
         usedAt: claim.used_at,
         usedLocation: claim.used_location,
         paid: paidIds.has(claim.participant_id),
+        // Trenér a koordinátor mají hodnocení zvlášť (/api/staff/free-lesson-ratings), i od dětí, které už zaplatily.
+        ...(actor.role === 'admin' ? { rating: claim.rating, ratingComment: claim.rating_comment } : {}),
       };
     });
 
   response.json({ freeLessons });
+}));
+
+// Hodnocení prvních lekcí: správce všechna, koordinátor ze svého kraje (oprávnění training_ratings), trenér ta, která
+// načetl, a všechna z míst, kde učí. Zůstávají i po zaplacení, seznam „přišli a nezaplatili“ výš by je ztratil.
+app.get('/api/staff/free-lesson-ratings', asyncRoute(async (request, response) => {
+  requireServices();
+  const actor = await requireStaff(request, { coordinator: true });
+
+  let orgId;
+  let visible = () => true;
+  if (actor.role === 'admin') {
+    orgId = await adminOrgId(actor);
+  } else if (actor.role === 'coordinator') {
+    const coordinator = await requireCoordinator(request);
+    if (coordinator.permissions.training_ratings === false) { response.json({ ratings: [] }); return; }
+    orgId = coordinator.orgId;
+    const regionPlaces = await coordinatorRegionPlaces(coordinator);
+    visible = (claim) => regionPlaces.has(claim.used_location);
+  } else {
+    const { data: coach, error } = await supabase.from('coach_profiles').select('org_id').eq('id', actor.id).maybeSingle();
+    if (error) throw error;
+    orgId = coach?.org_id || actor.org_id || VYS_ORG_ID;
+    const places = (await chatCoachPlaceMap(orgId)).get(actor.id) || new Set();
+    visible = (claim) => claim.used_by_coach_id === actor.id || places.has(claim.used_location);
+  }
+
+  const { data, error } = await supabase
+    .from('free_lesson_claims')
+    .select('id,participant_id,used_at,used_location,used_by_coach_id,rating,rating_comment,rated_at')
+    .eq('org_id', orgId)
+    .not('rating', 'is', null)
+    .order('rated_at', { ascending: false })
+    .limit(300);
+  if (error) throw error;
+  const claims = (data || []).filter(visible);
+  const [children, coaches] = await Promise.all([
+    chatSelectIn('participants', 'id,first_name,last_name', 'id', claims.map((claim) => claim.participant_id)),
+    chatSelectIn('app_profiles', 'id,name', 'id', claims.map((claim) => claim.used_by_coach_id)),
+  ]);
+  const childNames = new Map(children.map((row) => [row.id, chatChildName(row)]));
+  const coachNames = new Map(coaches.map((row) => [row.id, row.name]));
+  response.json({
+    ratings: claims.map((claim) => ({
+      id: claim.id,
+      name: childNames.get(claim.participant_id) || 'Odebrané dítě',
+      place: claim.used_location,
+      usedAt: claim.used_at,
+      ratedAt: claim.rated_at,
+      rating: claim.rating,
+      comment: claim.rating_comment,
+      coachName: coachNames.get(claim.used_by_coach_id) || null,
+    })),
+  });
 }));
 
 // ── Přihlášení přes Google / Apple: ochrana před druhým, prázdným účtem ─────

@@ -127,6 +127,23 @@ Na web teamvys.cz se workshop klubu nedostane (`/api/public/products` vrací jen
   na dvou místech, **měnit obojí naráz**: server `syncParticipantPaidPurchases()` a spouštěč
   `teamvys_sync_paid_purchase_side_effects` (migrace `20261215190000_ticket_is_not_course_pass.sql`).
 
+**První lekce zdarma a její hodnocení (hodnocení od 15. 12. 2026):** tabulka `free_lesson_claims`, jeden QR `TRIAL-…` na dítě,
+RLS bez pravidel (čte a píše jen server). Rodič nebo účastník QR aktivuje (`POST /api/participant/free-lesson/claim`), trenér ho
+načte a potvrdí (`POST /api/coach/free-lesson/scan` a `…/confirm`). Od té chvíle (`used_at`) má rodina **24 hodin** na jedno hodnocení:
+`POST /api/participant/free-lesson/rating` `{participantId, rating 1–10, comment?}`, měnit ho nejde.
+- `GET /api/participant/free-lesson/status` vrací u využité lekce `rating: { open, until, value }`. Podle něj se fialový lístek v appce
+  (`components/free-lesson-card.tsx`) změní z QR na „Jak se trénink líbil?“ (`free-lesson-rating-sheet.tsx`) a po odeslání nebo po dni zmizí.
+- **QR není přiřazené ke kroužku.** Ukládá se jen místo, které měl trenér při načtení vybrané (`used_location`). Hodnocení proto vidí
+  trenér, který QR načetl, a všichni trenéři toho místa (stejná mapa jako chat, `chatCoachPlaceMap`), koordinátor kraje
+  s oprávněním `training_ratings` a správce. Trenérům přijde i oznámení (`type: 'free-lesson-rating'`).
+- Čtení: `GET /api/staff/free-lesson-ratings` (rozsah podle role; appka `free-lesson-ratings-panel.tsx` u trenéra i koordinátora,
+  admin Účastníci → Hodnocení prvních lekcí). Správci je přidává i `GET /api/staff/free-lessons?all=1` k dítěti u města.
+- Rodiči server nic nepřipomíná (staré verze appky hodnocení neumí). Připomínku za 2 hodiny po načtení si plánuje sama appka
+  (`remindToRateFreeLesson` v `lib/push.ts`), jen v telefonu a od verze 1.0.16.
+- Nemíchat s `training_ratings` (teploměr, trenér hodnotí vlastní trénink a má za to odměnu) ani s `coach_reviews`
+  (hvězdičky trenérovi z Profilu rodiče, u trenéra „Hodnocení od rodičů“).
+- Komentář po smazání dítěte zmizí, body zůstanou (spouštěč `teamvys_free_lesson_comment_forget`).
+
 **Slevové kódy (od 15. 12. 2026):** `checkoutDiscount()` v `server.js`. Nejdřív výhra z automatu (`gameVoucherDiscount`), pak
 obecné kódy podle konce (`…-KROUZEK-20`, `…-WORKSHOP-15`, `rewardDiscountRules`). Ty platí **jen u Team VYS**: zná je každý a jdou
 použít pořád dokola. Klub dává slevu jen jako odměnu na herní cestě (`clubRewardDiscount`: kód `CESTA-KROUZEK-<%>`, odměna zapnutá
