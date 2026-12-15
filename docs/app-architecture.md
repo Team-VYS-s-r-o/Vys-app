@@ -100,6 +100,22 @@ Dokumenty workshopu mají vlastní šablony (`document_templates`: „Podmínky 
 Web `teamvys.cz/src/components/workshop-feature.tsx` z toho kreslí stránku Workshopy: karta termínu
 (víc termínů = karty jdou přetahovat), program na ciferníku (`PhaseDial compact`), „Dobré vědět předem",
 návod. Nic o konkrétním workshopu není v kódu webu.
+**Workshopy jiných klubů (od 15. 12. 2026):** klub s modulem Workshopy projde celou cestu: admin založí
+termín, rodič koupí vstupenku v Platbách (záložka až za kroužky a tábory), přijde mu e-mail klubu,
+trenér se zapíše v appce a u vchodu vstupenku načte. Dokumenty k workshopu si klub přidá v adminu
+(dřív to server dovolil jen Team VYS), nákup, vstupenka i zájem se ukládají pod klub, který akci pořádá,
+a vstupenku jiného klubu server při načtení odmítne. Jen Team VYS má popisek „s youtuberem“, města
+Brno / Praha / Ostrava, odměnu 750 Kč/h, sezónu říjen až červen a parkourové výchozí texty a fotku.
+Na web teamvys.cz se workshop klubu nedostane (`/api/public/products` vrací jen Team VYS).
+- **Termín workshopu leží jen v `products.primary_meta`** („17. 7. 2027 · 10:00 - 13:00“, víkend
+  „13. – 14. 2. 2027 · …“); `event_date` a `expires_at` zůstávají prázdné a `secondary_meta` je jen
+  popisek („QR ticket po zaplacení“, „Hlavní host: …“). Čtou ho tři místa se stejným pravidlem: server
+  `purchaseTerm()` / `lastDayInText()`, appka `lib/workshop-term.ts`, admin `parseProductDateRange()`.
+- **Proběhlý workshop** se rodičům nenabízí (server by nákup stejně odmítl), trenérovi se nepočítá mezi
+  volné a v adminu (Trenéři i Docházka) není „neúplný“.
+- **Zápis trenéra** je řádek `coach_sessions` `coach-workshop-<trenér>-<produkt>`. Musí nést `org_id` klubu:
+  sloupec má jako výchozí hodnotu Team VYS (stejně jako dalších zhruba 40 tabulek), takže zápis bez něj
+  databáze trenérovi jiného klubu odmítne.
 
 #### Stripe tok — pořadí je důležité
 
@@ -158,7 +174,7 @@ Ověřeno 12. 12. na testovací externí organizaci: všechny dotčené tabulky 
 | NFC kartičky | `module_nfc` | Admin: sekce NFC kartičky. Appka: čip v permanentce, NFC sken u trenéra, záloha za kartičku. Docházka jde jen ručně, QR zůstává pro první lekci a vstupenky. Server: `nfcCardStateForParticipant` vrací `enabled: false`, upomínky kartiček 409, forgot-card a nfc-bonus-entry `sent: false, reason: 'module-off'`. `attendance_coins_nfc_only` platí jen se zapnutým NFC (migrace `20261212203000_module_nfc_manual_attendance.sql`). |
 | Chat s rodiči a trenéry | `module_chat` | Výchozí zapnuto (VYS i nové kluby). Admin: sekce Chat. Appka: tlačítko Zprávy u rodiče a trenéra, obrazovky `/chat`, `/chat/konverzace` a `/chat/nova` (stará `/coach-chat` jen přesměruje). Server: `/api/chat/*` vrací `enabled: false` a psaní 403. Zprávy se nemažou. Popis v sekci „Chat“ na konci. |
 | Tábory | `trainer_camps` | Prodej a docházka táborů. |
-| Workshopy | `trainer_workshop_registration` | Prodej vstupenek a docházka workshopů. |
+| Workshopy | `trainer_workshop_registration` | Prodej vstupenek, zápis trenérů a docházka workshopů. Vypnutý modul workshopy jen schová (admin, záložka v Platbách, karta a řádek v profilu trenéra, zmínka v tutoriálu). |
 
 - **Parkourový obsah Team VYS není modul** a zůstává zamčený jen pro VYS: `participant_*`, `trainer_qr_codes`, `trainer_spots`, `trainer_leaderboard_qr_xp`.
 - **Registrace** (aplikacevys.cz `/registrace`) má čtyři kroky: Balíček, Organizace, Moduly, Správce. Krok Moduly klade 4 otázky.
