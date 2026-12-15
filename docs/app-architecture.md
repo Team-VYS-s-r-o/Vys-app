@@ -966,16 +966,26 @@ serveru (`overview.role`), přihlášení je jen odhad, než seznam dorazí. „
 
 **Vzhled seznamu (David 14. 12.: „víc přehledné, podobně jako Instagram, pořád je tam moc textu“):** řádek = kulatá fotka
 nebo iniciály, jméno, šedě křestní jména dětí (`who`), jeden řádek náhledu a čas. „Nezaplaceno“ oranžově jen tam, kde to
-platí (`due`). Místo, vstupy a telefon do seznamu nepatří: trenér je má v hlavičce vlákna (dítě · místo, pod tím platba),
-klepnutí na hlavičku rozbalí podrobnosti, telefon je tlačítko vpravo. Náhled se krátí na celá slova podle šířky řádku
+platí (`due`). Místo, vstupy a telefon do seznamu nepatří: trenér je má v hlavičce vlákna (dítě, pod tím „Plzeň,
+ZŠ Komenského, zaplaceno“), klepnutí na hlavičku rozbalí podrobnosti, telefon je tlačítko vpravo. Náhled se krátí na celá slova podle šířky řádku
 (šířka z `onLayout`), ne přes `numberOfLines`. Počet nepřečtených je jen fialové číslo, bez kolečka. Chyba odeslání
 se ukáže jednou, pod zprávou, i s důvodem od serveru. Pole `who`, `due`, `photoUrl`, `places`, `orgName` posílá server.
 **Podržení řádku (David 15. 12.: „když dlouze podržím, chci vědět, kde to je, trenér, a v chatu to bude nahoře
 v hlavičce“):** pod řádkem se rozbalí, kde trenér trénuje (rodič vidí jen místa, kam chodí jeho děti), u rodiče kam chodí
 jeho děti (sourozenci na různých místech každý zvlášť) a u podpory název klubu. Klepnutí dál otevírá konverzaci, otevřený je
 vždy jen jeden řádek. Funguje i ve výběru „Napsat …“. Texty skládá `holdInfo` v `lib/chat-format.ts`, gesto `useHeldRow`
-v `chat-rows.tsx`. V hlavičce konverzace s trenérem je totéž místo pořád vidět (`headerPlaces`; ve víc než dvou městech jen
-města). Místa píše jedna funkce `placeLines`: bez „ · “, město se neopakuje, když je už v názvu školy.
+v `chat-rows.tsx`. V hlavičce konverzace je totéž místo pořád vidět, u trenéra i u rodiče stejně napsané
+(`headerPlaces`; ve víc než dvou městech jen města). Místa píše jedna funkce `placeLines`: bez „ · “, město se neopakuje,
+když je už v názvu školy.
+**Podrobnosti pod jménem (David 15. 12.: „to samé jako trenér a lepší animace tohoto“, commit `f4f951e1`):**
+`chat-details.tsx`. Hlavička se roztáhne dolů přes zprávy: fotka a jméno stojí, hýbe se jen spodní hrana. Řídí to jedno
+číslo `progress` (pružina, `useUnfold`), plocha má výšku předem a jen vyjíždí přes `translateY`, obsah v ní se posouvá
+opačně. Neanimovat přitom výšku hlavičky: posouvalo to jméno a každý snímek přeměřoval zprávy. Dlouhý seznam dětí se
+posouvá uvnitř.
+**Past (rámeček v prohlížeči):** prvek zaměřený klepnutím dostane oranžový rámeček, jakmile se stiskne jakákoli klávesa
+(třeba zkratka na snímek obrazovky). V chatu proto místo `Pressable` používat `Tap` z `chat-ui.tsx`; kdo se posouvá
+klávesnicí, rámeček vidí dál.
+**Past (`Collapsible` s jedním řádkem):** text by se ukázal uříznutý napůl, proto má vlastnost `lateFade`.
 **Past (Safari):** zákaz označování textu při podržení musí mít i `WebkitUserSelect`, samotné `userSelect` jako vložený
 styl react-native-web nedoplní a iPhone by při podržení označoval text.
 **Logo u Podpory:** místo fotky je logo klubu (`photoUrl` u podpory = `organizations.logo_url` z úložiště `org-assets`, server
