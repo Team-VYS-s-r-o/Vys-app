@@ -3383,14 +3383,17 @@ async function sendExpoPushToProfiles(profileIds, title, body, data = null) {
   if (tokens.length === 0) return 0;
 
   const messages = tokens.map((to) => ({ to, sound: 'default', title, body, priority: 'high', channelId: 'default', ...(data ? { data } : {}) }));
-  try {
-    await fetch('https://exp.host/--/api/v2/push/send', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-      body: JSON.stringify(messages),
-    });
-  } catch {
-    // best-effort
+  // Expo vezme v jednom požadavku nejvýš 100 oznámení, delší seznam odmítne celý.
+  for (let index = 0; index < messages.length; index += 100) {
+    try {
+      await fetch('https://exp.host/--/api/v2/push/send', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify(messages.slice(index, index + 100)),
+      });
+    } catch {
+      // best-effort
+    }
   }
   return tokens.length;
 }
@@ -16478,13 +16481,14 @@ app.get('/api/cron/pass-reminders', asyncRoute(async (request, response) => {
 }));
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Chat: rodič ↔ trenér svého dítěte, rodič ↔ podpora klubu, trenér ↔ podpora klubu
+// Chat: rodič ↔ trenér svého dítěte, rodič ↔ podpora klubu, trenér ↔ podpora klubu, skupiny
 // ─────────────────────────────────────────────────────────────────────────────
-// Tabulky chat_conversations + chat_messages (migrace 20261214150000_chat.sql
-// a 20261214235000_chat_coach_support.sql). Druhy konverzací (`kind`):
-//   'coach' rodič + trenér · 'support' rodič + podpora · 'coach_support' trenér + podpora.
-// V appce i adminu jsou rozdělené do záložek (David 14. 12.): správce Rodiče | Trenéři,
-// rodič Podpora | Trenéři, trenér Podpora | Rodiče.
+// Tabulky chat_conversations + chat_messages (migrace 20261214150000_chat.sql,
+// 20261214235000_chat_coach_support.sql a 20261215140000_chat_groups.sql). Druhy konverzací (`kind`):
+//   'coach' rodič + trenér · 'support' rodič + podpora · 'coach_support' trenér + podpora
+//   · 'group' skupina místa tréninku (viz „Skupiny podle místa tréninku“ níž).
+// V appce i adminu jsou rozdělené do záložek (David 14. a 15. 12.): správce Rodiče | Trenéři | Skupiny,
+// rodič Podpora | Trenéři | Skupiny, trenér Podpora | Rodiče | Skupiny.
 // Klient tabulky jen čte (RLS), všechny zápisy jdou tudy:
 //   - rodič smí psát jen trenérovi, který trénuje některé jeho dítě, a podpoře klubu,
 //   - trenér jen rodičům dětí ze svých kroužků a podpoře klubu,
@@ -16502,7 +16506,8 @@ const CHAT_COACH_SUPPORT_SUBTITLE = 'Rozvrh, výplata, dokumenty';
 // Podpora má místo fotky logo klubu. Klub si ho nahrává v adminu (organizations.logo_url),
 // Team VYS ho tam nemá a jeho kočku vydává web appky.
 const CHAT_VYS_LOGO_URL = 'https://app.aplikacevys.cz/pwa/icon-192.png';
-const CHAT_CONVERSATION_COLS = 'id,org_id,kind,parent_profile_id,coach_profile_id,parent_name,coach_name,last_message_at,last_message_preview,last_sender_role,parent_unread,staff_unread,parent_read_at,staff_read_at,created_at';
+const CHAT_CONVERSATION_COLS = 'id,org_id,kind,parent_profile_id,coach_profile_id,parent_name,coach_name,last_message_at,last_message_preview,last_sender_role,parent_unread,staff_unread,parent_read_at,staff_read_at,created_at,place,last_sender_id,last_sender_name';
+const CHAT_MESSAGE_COLS = 'id,sender_profile_id,sender_role,sender_name,body,created_at,deleted_at';
 const CHAT_CHILD_COLS = 'id,first_name,last_name,parent_profile_id,parent_name,parent_phone,active_course,extra_courses,paid_status,org_id';
 
 function chatOrgEnabled(org) {
@@ -16594,22 +16599,34 @@ async function chatChildrenOfParents(parentIds, orgId) {
   return rows.filter((row) => !String(row.id).startsWith('demo-'));
 }
 
+// Všechny řádky dotazu, ne jen prvních 1000 (víc jich PostgREST najednou nevrátí).
+async function chatAllRows(build) {
+  const rows = [];
+  for (;;) {
+    const { data, error } = await build().order('id').range(rows.length, rows.length + 999);
+    if (error) throw error;
+    rows.push(...(data || []));
+    if ((data || []).length < 1000) return rows;
+  }
+}
+
+// Děti s rodičovským účtem, které chodí na některé z míst. Pole pro `overlaps` se musí složit ručně:
+// názvy míst mají v sobě čárky („Základní škola, Hradec Králové“) a supabase-js je do uvozovek nedá.
+async function chatChildrenAtPlaces(orgId, places) {
+  if (places.length === 0) return [];
+  const load = (refine) => chatAllRows(() => refine(supabase.from('participants').select(CHAT_CHILD_COLS).eq('org_id', orgId).not('parent_profile_id', 'is', null)));
+  const anyPlace = `{${places.map((place) => `"${String(place).replace(/(["\\])/g, '\\$1')}"`).join(',')}}`;
+  const [primary, extra] = await Promise.all([
+    load((query) => query.in('active_course', places)),
+    load((query) => query.overlaps('extra_courses', anyPlace)),
+  ]);
+  const byId = new Map([...primary, ...extra].map((row) => [row.id, row]));
+  return Array.from(byId.values()).filter((row) => !String(row.id).startsWith('demo-'));
+}
+
 // Děti z kroužků trenéra, které mají rodičovský účet.
 async function chatCoachWards(coachId, orgId, placeMap = null) {
-  const places = Array.from((placeMap || await chatCoachPlaceMap(orgId)).get(coachId) || []);
-  if (places.length === 0) return [];
-  const [primaryRes, extraRes] = await Promise.all([
-    supabase.from('participants').select(CHAT_CHILD_COLS).eq('org_id', orgId).in('active_course', places),
-    supabase.from('participants').select(CHAT_CHILD_COLS).eq('org_id', orgId).overlaps('extra_courses', places),
-  ]);
-  if (primaryRes.error) throw primaryRes.error;
-  if (extraRes.error) throw extraRes.error;
-  const seen = new Set();
-  return [...(primaryRes.data || []), ...(extraRes.data || [])].filter((row) => {
-    if (seen.has(row.id) || String(row.id).startsWith('demo-') || !row.parent_profile_id) return false;
-    seen.add(row.id);
-    return true;
-  });
+  return chatChildrenAtPlaces(orgId, Array.from((placeMap || await chatCoachPlaceMap(orgId)).get(coachId) || []));
 }
 
 // Stav platby dítěte tak, jak ho potřebuje vidět trenér i admin na první pohled.
@@ -16729,12 +16746,14 @@ async function chatParentContacts(actor) {
 
   const contacts = [];
   const coachLinks = [];
+  const placeMaps = new Map();
   for (const org of orgs.values()) {
     if (!org.enabled) continue;
     contacts.push({ key: `support:${org.id}`, kind: 'support', orgId: org.id, coachId: null, title: `Podpora · ${org.name}`, subtitle: CHAT_PARENT_SUPPORT_SUBTITLE, orgName: org.name, who: '', photoUrl: org.logoUrl });
     const orgChildren = children.filter((child) => child.org_id === org.id);
     if (orgChildren.length === 0) continue;
     const placeMap = await chatCoachPlaceMap(org.id);
+    placeMaps.set(org.id, placeMap);
     for (const [coachId, places] of placeMap) {
       const linked = orgChildren.filter((child) => chatChildPlaces(child).some((place) => places.has(place)));
       if (linked.length === 0) continue;
@@ -16764,7 +16783,7 @@ async function chatParentContacts(actor) {
       photoUrl: coachPhotos.get(link.coachId) || null,
     });
   }
-  return { contacts, orgs, coachLinks, coachPhotos };
+  return { contacts, orgs, coachLinks, coachPhotos, children, placeMaps };
 }
 
 // Je to schválený trenér tohohle klubu? (Neschválený se do zpráv vůbec nedostane.)
@@ -16794,19 +16813,28 @@ async function chatLoadConversation(conversationId) {
 }
 
 // Cizí konverzace se tváří, že neexistuje (404), ať se nedá hádat podle id.
-function chatAssertCanRead(conversation, actor) {
-  const allowed = actor.role === 'parent'
-    ? conversation.parent_profile_id === actor.id
-    : actor.role === 'coach'
-      ? conversation.kind !== 'support' && conversation.coach_profile_id === actor.id
-      : conversation.org_id === actor.orgId;
-  if (!allowed) throw httpError('Konverzace nebyla nalezena.', 404);
+// U skupiny vrací, kdo do ní právě patří (chatGroupRoster), jinde null.
+async function chatAssertCanRead(conversation, actor) {
+  const clubAdmin = actor.role === 'admin' && conversation.org_id === actor.orgId;
+  if (conversation.kind === 'group') {
+    const group = (await chatGroupRoster(conversation.org_id, [conversation.place])).get(conversation.place);
+    if (clubAdmin || (actor.role === 'parent' && group.parents.has(actor.id)) || (actor.role === 'coach' && group.coachIds.includes(actor.id))) return group;
+  } else if (clubAdmin
+    || (actor.role === 'parent' && conversation.parent_profile_id === actor.id)
+    || (actor.role === 'coach' && conversation.kind !== 'support' && conversation.coach_profile_id === actor.id)) {
+    return null;
+  }
+  throw httpError('Konverzace nebyla nalezena.', 404);
 }
 
 // Smí volající do konverzace psát? Vrací { canWrite, reason }.
-async function chatWriteState(conversation, actor) {
+async function chatWriteState(conversation, actor, group = null) {
   const org = (await chatOrgs([conversation.org_id])).get(conversation.org_id);
   if (!org?.enabled) return { canWrite: false, reason: 'Klub má zprávy vypnuté.' };
+  if (conversation.kind === 'group') {
+    if (group.parents.size + group.coachIds.length > 0) return { canWrite: true, reason: '' };
+    return { canWrite: false, reason: 'Na tohle místo už nikdo nechodí, není komu psát.' };
+  }
   if (conversation.kind === 'support') {
     if (actor.role === 'coach') return { canWrite: false, reason: 'Podporu vyřizuje správce klubu.' };
     return { canWrite: true, reason: '' };
@@ -16828,6 +16856,7 @@ async function chatWriteState(conversation, actor) {
 }
 
 async function chatMarkRead(conversation, actor) {
+  if (conversation.kind === 'group') return chatSaveMember(conversation, actor, { unread: 0 });
   if (chatUnreadFor(conversation, actor) === 0) return;
   const nowIso = new Date().toISOString();
   const patch = chatSide(conversation, actor) === 'member' ? { parent_unread: 0, parent_read_at: nowIso } : { staff_unread: 0, staff_read_at: nowIso };
@@ -16953,6 +16982,230 @@ async function chatListExtras(conversations, actor) {
   return extras;
 }
 
+// ── Skupiny podle místa tréninku ──
+// David 15. 12.: „vytvoří se automaticky, bude to jako na WhatsAppu, podle místa tréninku. Trenér uvidí jen
+// svoje, admin všechny a rodič taky svoje.“ Skupina = místo, kde má klub kroužek. Kdo do ní patří, se nikde
+// nenastavuje: rodiče dětí, které tam chodí, schválení trenéři toho místa a všichni správci klubu. Počítá se to
+// pokaždé znovu; tabulka chat_group_members drží jen nepřečtené, ztlumení a práva pro živé doručení.
+// Píšou všichni. Nový člen vidí i starší zprávy, kdo odejde, ztratí přístup.
+// Appka 1.0.14 skupiny nezná. Novější si o ně říká `?groups=1`; bez něj nejsou v seznamu ani v kuličce a ve vlákně
+// otevřeném z oznámení stojí jméno odesílatele přímo v textu zprávy.
+const chatWantsGroups = (request) => request.query.groups === '1';
+
+// „Vyškov · ZŠ Purkyňova“ → „Vyškov, ZŠ Purkyňova“. Město se neopakuje, když ho má v názvu už škola
+// (stejně místa píše appka, placeLines v lib/chat-format.ts).
+function chatPlaceTitle(place) {
+  const [city, ...rest] = String(place || '').split(' · ');
+  const venue = rest.join(', ');
+  if (!venue) return city;
+  return ` ${venue.replace(/[,.]/g, ' ').replace(/\s+/g, ' ')} `.includes(` ${city} `) ? venue : `${city}, ${venue}`;
+}
+
+// „2 trenéři a 18 rodičů“
+function chatGroupSubtitle(group) {
+  const count = (number, one, few, many) => (number === 0 ? '' : `${number} ${number === 1 ? one : number < 5 ? few : many}`);
+  return [count(group.coachIds.length, 'trenér', 'trenéři', 'trenérů'), count(group.parents.size, 'rodič', 'rodiče', 'rodičů')].filter(Boolean).join(' a ');
+}
+
+// Kdo zprávu napsal, když vedle ní není vidět role (oznámení, starší appka).
+function chatSenderLabel(role, name) {
+  return `${name || 'Účet'}${role === 'coach' ? ', trenér' : role === 'admin' ? ', vedení klubu' : ''}`;
+}
+
+const chatKidNames = (children) => (children || []).map((child) => String(child.first_name || '').trim() || chatChildName(child)).join(', ');
+
+// Kdo do skupin právě patří: Map(místo → { parents: Map(id → { name, children }), coachIds }). Rodič = účet s rolí
+// rodič; dospělý účastník je zapsaný sám pod sebou a do Zpráv nemůže.
+async function chatGroupRoster(orgId, places, placeMap = null) {
+  if (places.length === 0) return new Map();
+  const [children, coachPlaces] = await Promise.all([chatChildrenAtPlaces(orgId, places), placeMap || chatCoachPlaceMap(orgId)]);
+  const accounts = await chatSelectIn('app_profiles', 'id,name', 'id', children.map((child) => child.parent_profile_id), (query) => query.eq('role', 'parent'));
+  const names = new Map(accounts.map((row) => [row.id, row.name || 'Rodič']));
+  const roster = new Map(places.map((place) => [place, {
+    parents: new Map(),
+    coachIds: Array.from(coachPlaces).filter(([, coached]) => coached.has(place)).map(([coachId]) => coachId),
+  }]));
+  for (const child of children) {
+    const parentId = child.parent_profile_id;
+    if (!names.has(parentId)) continue;
+    for (const place of chatChildPlaces(child)) {
+      const parents = roster.get(place)?.parents;
+      if (!parents) continue;
+      if (!parents.has(parentId)) parents.set(parentId, { name: names.get(parentId), children: [] });
+      parents.get(parentId).children.push(child);
+    }
+  }
+  return roster;
+}
+
+// Založené skupiny klubu: Map(místo → řádek konverzace).
+async function chatGroupRows(orgId) {
+  const { data, error } = await supabase.from('chat_conversations').select(CHAT_CONVERSATION_COLS).eq('org_id', orgId).eq('kind', 'group');
+  if (error) throw error;
+  return new Map((data || []).map((row) => [row.place, row]));
+}
+
+// Skupiny volajícího do seznamu. Chybějící založí a srovná mu členství v databázi. `wanted` = po klubech
+// { org, places, placeMap }, places null = všechna místa klubu (správce). Skupina se ukáže, jakmile na místo chodí
+// první dítě s rodičovským účtem; stará se zprávami zůstane, i když tam už nikdo nechodí.
+async function chatMyGroups(actor, wanted) {
+  const groups = [];
+  for (const { org, places, placeMap } of wanted) {
+    const [coursesRes, rows] = await Promise.all([
+      supabase.from('products').select('place').eq('org_id', org.id).eq('type', 'Kroužek'),
+      chatGroupRows(org.id),
+    ]);
+    if (coursesRes.error) throw coursesRes.error;
+    const known = new Set([...(coursesRes.data || []).map((row) => row.place).filter(Boolean), ...rows.keys()]);
+    const mine = Array.from(places || known).filter((place) => known.has(place));
+    const roster = await chatGroupRoster(org.id, mine, placeMap);
+    const shown = mine.filter((place) => roster.get(place).parents.size > 0 || rows.get(place)?.last_message_at);
+    const missing = shown.filter((place) => !rows.has(place));
+    if (missing.length > 0) {
+      const { error } = await supabase
+        .from('chat_conversations')
+        .upsert(missing.map((place) => ({ org_id: org.id, kind: 'group', place })), { onConflict: 'org_id,place', ignoreDuplicates: true });
+      if (error) throw error;
+      for (const [place, row] of await chatGroupRows(org.id)) rows.set(place, row);
+    }
+    for (const place of shown) groups.push({ org, row: rows.get(place), group: roster.get(place) });
+  }
+
+  const [{ data: memberRows, error }, coachProfiles, hidden] = await Promise.all([
+    supabase.rpc('teamvys_chat_sync_my_groups', { p_profile_id: actor.id, p_role: actor.role, p_conversation_ids: groups.map((item) => item.row.id) }),
+    chatSelectIn('app_profiles', 'id,name', 'id', groups.flatMap((item) => item.group.coachIds)),
+    chatHiddenSenders(actor),
+  ]);
+  if (error) throw error;
+  const members = new Map((memberRows || []).map((row) => [row.conversation_id, row]));
+  const coachNames = new Map(coachProfiles.map((row) => [row.id, row.name || 'Trenér']));
+  return groups
+    .map(({ org, row, group }) => chatPublicGroup(row, actor, group, members.get(row.id), {
+      orgName: org.name,
+      coaches: group.coachIds.map((id) => coachNames.get(id)).filter(Boolean).sort((a, b) => a.localeCompare(b, 'cs')),
+      ...(hidden.has(row.last_sender_id) ? { lastMessagePreview: 'Zpráva od zablokovaného rodiče', lastSenderName: '' } : null),
+    }))
+    .sort((a, b) => String(b.lastMessageAt || '').localeCompare(String(a.lastMessageAt || '')) || a.title.localeCompare(b.title, 'cs'));
+}
+
+// Ztlumená skupina necinká a nepočítá se do kuličky, číslo u jejího řádku zůstává. Správci klubu jsou ve všech
+// skupinách, proto je mají ztlumené, dokud si oznámení nezapnou.
+const chatGroupMuted = (member, role) => member?.muted ?? role === 'admin';
+
+function chatPublicGroup(row, actor, group, member, extras = {}) {
+  return {
+    id: row.id,
+    orgId: row.org_id,
+    kind: 'group',
+    place: row.place,
+    title: chatPlaceTitle(row.place),
+    subtitle: chatGroupSubtitle(group),
+    contactKey: `group:${row.id}`,
+    parentProfileId: null,
+    coachProfileId: null,
+    parentName: '',
+    coachName: null,
+    parentCount: group.parents.size,
+    lastMessageAt: row.last_message_at,
+    lastMessagePreview: row.last_message_preview || '',
+    lastSenderRole: row.last_sender_role,
+    lastSenderName: row.last_sender_name || '',
+    lastMine: Boolean(row.last_sender_id) && row.last_sender_id === actor.id,
+    unread: Number(member?.unread) || 0,
+    muted: chatGroupMuted(member, actor.role),
+    otherReadAt: null,
+    readOnly: false,
+    ...extras,
+  };
+}
+
+const chatUnreadTotal = (conversations) => conversations.reduce((sum, row) => sum + (row.muted ? 0 : row.unread), 0);
+
+// Nepřečtené ve skupinách bez načítání celého seznamu: { all, loud }, loud = bez ztlumených.
+async function chatGroupUnread(actor) {
+  const { data, error } = await supabase.from('chat_group_members').select('conversation_id,unread,muted').eq('profile_id', actor.id).gt('unread', 0);
+  if (error) throw error;
+  const rows = await chatSelectIn('chat_conversations', 'id,org_id', 'id', (data || []).map((row) => row.conversation_id));
+  const orgs = await chatOrgs(rows.map((row) => row.org_id));
+  const live = new Set(rows.filter((row) => orgs.get(row.org_id)?.enabled).map((row) => row.id));
+  const counted = (data || []).filter((row) => live.has(row.conversation_id));
+  const loud = counted.filter((row) => !chatGroupMuted(row, actor.role));
+  const sum = (list) => list.reduce((total, row) => total + (Number(row.unread) || 0), 0);
+  return { all: sum(counted), loud: sum(loud), loudConversations: loud.length };
+}
+
+// Účet, který se ozval z appky se skupinami. Rodiči se starší verzí necinkají zprávy ostatních rodičů,
+// protože by skupinu neměl jak ztlumit.
+const chatGroupUsers = new Set();
+async function chatRememberGroupUser(actor) {
+  if (chatGroupUsers.has(actor.id)) return;
+  const { error } = await supabase.from('chat_profile_settings').upsert({ profile_id: actor.id }, { onConflict: 'profile_id', ignoreDuplicates: true });
+  if (error) throw error;
+  chatGroupUsers.add(actor.id);
+}
+
+// Rodiče, které si volající rodič ve skupinách zablokoval.
+async function chatHiddenSenders(actor) {
+  if (actor.role !== 'parent') return new Set();
+  const { data, error } = await supabase.from('chat_profile_settings').select('hidden_profile_ids').eq('profile_id', actor.id).maybeSingle();
+  if (error) throw error;
+  return new Set(data?.hidden_profile_ids || []);
+}
+
+async function chatSaveMember(conversation, actor, patch) {
+  const { error } = await supabase
+    .from('chat_group_members')
+    .upsert({ conversation_id: conversation.id, profile_id: actor.id, role: actor.role, ...patch }, { onConflict: 'conversation_id,profile_id' });
+  if (error) throw error;
+}
+
+// Hlavička skupiny: trenéři s fotkou a počet rodičů. Kdo jsou, vidí jen trenér a správce (i s jejich dětmi).
+async function chatGroupContext(conversation, actor, group, member) {
+  const [coachProfiles, photos] = await Promise.all([chatSelectIn('app_profiles', 'id,name', 'id', group.coachIds), chatCoachPhotos(group.coachIds)]);
+  const byName = (a, b) => a.name.localeCompare(b.name, 'cs');
+  const context = {
+    title: chatPlaceTitle(conversation.place),
+    subtitle: chatGroupSubtitle(group),
+    supervised: false,
+    photoUrl: null,
+    group: {
+      place: conversation.place,
+      muted: chatGroupMuted(member, actor.role),
+      coaches: coachProfiles.map((row) => ({ name: row.name || 'Trenér', photoUrl: photos.get(row.id) || null })).sort(byName),
+      parentCount: group.parents.size,
+    },
+  };
+  if (actor.role !== 'parent') context.group.parents = Array.from(group.parents.values(), (parent) => ({ name: parent.name, who: chatKidNames(parent.children) })).sort(byName);
+  return context;
+}
+
+// Zprávy skupiny tak, jak je má volající vidět. `named` = appka, která skupiny zná a jména si kreslí sama.
+async function chatGroupMessages(rows, actor, conversation, group, named) {
+  const [hidden, photos] = await Promise.all([
+    chatHiddenSenders(actor),
+    chatCoachPhotos(rows.filter((row) => row.sender_role === 'coach').map((row) => row.sender_profile_id)),
+  ]);
+  return rows.map((row) => {
+    const mine = row.sender_profile_id === actor.id;
+    const deleted = Boolean(row.deleted_at);
+    const blocked = !mine && hidden.has(row.sender_profile_id);
+    const message = { id: row.id, senderRole: row.sender_role, senderName: row.sender_name, body: row.body, createdAt: row.created_at, mine };
+    if (!named) {
+      if (blocked) return { ...message, senderName: '', body: 'Zpráva od zablokovaného rodiče' };
+      return mine || deleted ? message : { ...message, body: `${chatSenderLabel(row.sender_role, row.sender_name)}: ${row.body}` };
+    }
+    return {
+      ...message,
+      // Dva různí rodiče se můžou jmenovat stejně. Ostatním se místo id účtu posílá jen otisk.
+      senderKey: crypto.createHash('sha256').update(`${conversation.id}:${row.sender_profile_id}`).digest('hex').slice(0, 12),
+      photoUrl: photos.get(row.sender_profile_id) || null,
+      who: actor.role === 'parent' ? '' : chatKidNames(group.parents.get(row.sender_profile_id)?.children),
+      deleted,
+      ...(blocked ? { blocked: true, senderName: '', body: '', who: '' } : null),
+    };
+  });
+}
+
 app.get('/api/chat/unread', asyncRoute(async (request, response) => {
   const actor = await chatActor(request);
   let query = supabase.from('chat_conversations').select('org_id,kind,parent_unread,staff_unread');
@@ -16964,14 +17217,18 @@ app.get('/api/chat/unread', asyncRoute(async (request, response) => {
   if (error) throw error;
   const orgs = await chatOrgs((data || []).map((row) => row.org_id));
   const rows = (data || []).filter((row) => orgs.get(row.org_id)?.enabled && chatUnreadFor(row, actor) > 0);
-  response.json({ unread: rows.reduce((sum, row) => sum + chatUnreadFor(row, actor), 0), conversations: rows.length });
+  let groups = { loud: 0, loudConversations: 0 };
+  if (chatWantsGroups(request)) [groups] = await Promise.all([chatGroupUnread(actor), chatRememberGroupUser(actor)]);
+  response.json({ unread: rows.reduce((sum, row) => sum + chatUnreadFor(row, actor), 0) + groups.loud, conversations: rows.length + groups.loudConversations });
 }));
 
 app.get('/api/chat/overview', asyncRoute(async (request, response) => {
   const actor = await chatActor(request);
+  const withGroups = chatWantsGroups(request);
+  if (withGroups) await chatRememberGroupUser(actor);
 
   if (actor.role === 'parent') {
-    const { contacts, orgs, coachLinks } = await chatParentContacts(actor);
+    const { contacts, orgs, coachLinks, children, placeMaps } = await chatParentContacts(actor);
     const { data, error } = await supabase
       .from('chat_conversations')
       .select(CHAT_CONVERSATION_COLS)
@@ -17003,8 +17260,16 @@ app.get('/api/chat/overview', asyncRoute(async (request, response) => {
           photoUrl: rowPhotos.get(row.coach_profile_id) || null,
         });
       });
+    if (withGroups) {
+      const clubs = Array.from(orgs.values()).filter((org) => org.enabled);
+      conversations.push(...await chatMyGroups(actor, clubs.map((org) => ({
+        org,
+        places: new Set(children.filter((child) => child.org_id === org.id).flatMap(chatChildPlaces)),
+        placeMap: placeMaps.get(org.id),
+      }))));
+    }
     const enabled = Array.from(orgs.values()).some((org) => org.enabled);
-    response.json({ enabled, role: 'parent', conversations, contacts, unread: conversations.reduce((sum, row) => sum + row.unread, 0) });
+    response.json({ enabled, role: 'parent', conversations, contacts, unread: chatUnreadTotal(conversations) });
     return;
   }
 
@@ -17038,6 +17303,7 @@ app.get('/api/chat/overview', asyncRoute(async (request, response) => {
         contactKey: `parent:${row.parent_profile_id}`,
         ...(extras.get(row.id) || { children: [], who: '', due: false }),
       }));
+    if (withGroups) conversations.push(...await chatMyGroups(actor, [{ org, places: placeMap.get(actor.id) || new Set(), placeMap }]));
 
     const byParent = new Map();
     for (const ward of wards) {
@@ -17060,20 +17326,21 @@ app.get('/api/chat/overview', asyncRoute(async (request, response) => {
       }))
       .sort((a, b) => a.title.localeCompare(b.title, 'cs'));
     const contacts = [{ key: `support:${actor.orgId}`, kind: 'coach_support', orgId: actor.orgId, ...support }, ...parents];
-    response.json({ enabled: true, role: 'coach', conversations, contacts, unread: conversations.reduce((sum, row) => sum + row.unread, 0) });
+    response.json({ enabled: true, role: 'coach', conversations, contacts, unread: chatUnreadTotal(conversations) });
     return;
   }
 
-  // Admin: záložky Rodiče a Trenéři — v obou odpovídá jako podpora klubu. Web si o ně říká
-  // po jedné (`scope`), appka bez `scope` dostane obojí naráz a rozdělí si je podle `kind`.
+  // Admin: záložky Rodiče a Trenéři — v obou odpovídá jako podpora klubu — a Skupiny. Web si o ně říká
+  // po jedné (`scope`), appka bez `scope` dostane všechno naráz a rozdělí si to podle `kind`.
   // `oversight` = dohled nad konverzacemi rodič ↔ trenér (jen čte).
-  const scope = ['parents', 'coaches', 'oversight'].includes(request.query.scope) ? request.query.scope : 'all';
+  const scope = ['parents', 'coaches', 'oversight', 'groups'].includes(request.query.scope) ? request.query.scope : 'all';
   const oversight = scope === 'oversight';
-  const { data, error } = await supabase
+  const kinds = { all: ['support', 'coach_support'], parents: ['support'], coaches: ['coach_support'], oversight: ['coach'], groups: [] }[scope];
+  const { data, error } = kinds.length === 0 ? { data: [] } : await supabase
     .from('chat_conversations')
     .select(CHAT_CONVERSATION_COLS)
     .eq('org_id', actor.orgId)
-    .in('kind', { all: ['support', 'coach_support'], parents: ['support'], coaches: ['coach_support'], oversight: ['coach'] }[scope])
+    .in('kind', kinds)
     .not('last_message_at', 'is', null)
     .order('last_message_at', { ascending: false })
     .limit(300);
@@ -17099,6 +17366,7 @@ app.get('/api/chat/overview', asyncRoute(async (request, response) => {
       ...(extras.get(row.id) || { children: [], who: '', due: false }),
     });
   });
+  if (withGroups && (scope === 'all' || scope === 'groups')) conversations.push(...await chatMyGroups(actor, [{ org, places: null, placeMap: scope === 'all' ? placeMap : null }]));
 
   const contacts = [];
   if (scope === 'parents' || scope === 'all') {
@@ -17149,18 +17417,55 @@ app.get('/api/chat/overview', asyncRoute(async (request, response) => {
       .sort((a, b) => a.title.localeCompare(b.title, 'cs')));
   }
 
-  // Nepřečtené za obě záložky naráz, ať je vidět i to, co čeká v té druhé.
-  const { data: unreadRows, error: unreadError } = await supabase
-    .from('chat_conversations')
-    .select('kind,staff_unread')
-    .eq('org_id', actor.orgId)
-    .in('kind', ['support', 'coach_support'])
-    .gt('staff_unread', 0);
+  // Nepřečtené za všechny záložky naráz, ať je vidět i to, co čeká v těch ostatních.
+  const [{ data: unreadRows, error: unreadError }, groupUnread] = await Promise.all([
+    supabase
+      .from('chat_conversations')
+      .select('kind,staff_unread')
+      .eq('org_id', actor.orgId)
+      .in('kind', ['support', 'coach_support'])
+      .gt('staff_unread', 0),
+    withGroups ? chatGroupUnread(actor) : { all: 0, loud: 0 },
+  ]);
   if (unreadError) throw unreadError;
-  const unreadByScope = { parents: 0, coaches: 0 };
+  const unreadByScope = { parents: 0, coaches: 0, ...(withGroups ? { groups: groupUnread.all } : null) };
   for (const row of unreadRows || []) unreadByScope[row.kind === 'support' ? 'parents' : 'coaches'] += Number(row.staff_unread) || 0;
-  response.json({ enabled: true, role: 'admin', conversations, contacts, unread: unreadByScope.parents + unreadByScope.coaches, unreadByScope });
+  response.json({ enabled: true, role: 'admin', conversations, contacts, unread: unreadByScope.parents + unreadByScope.coaches + groupUnread.loud, unreadByScope });
 }));
+
+// Najde konverzaci dvojice, nebo ji založí.
+async function chatFindOrCreate({ orgId, kind, parentProfileId = null, coachId = null }) {
+  const find = async () => {
+    let query = supabase.from('chat_conversations').select(CHAT_CONVERSATION_COLS).eq('org_id', orgId).eq('kind', kind);
+    if (parentProfileId) query = query.eq('parent_profile_id', parentProfileId);
+    if (coachId) query = query.eq('coach_profile_id', coachId);
+    const { data, error } = await query.maybeSingle();
+    if (error) throw error;
+    return data;
+  };
+
+  const found = await find();
+  if (found) return found;
+  const profiles = await chatSelectIn('app_profiles', 'id,name', 'id', [parentProfileId, coachId]);
+  const names = new Map(profiles.map((row) => [row.id, row.name]));
+  const { data, error } = await supabase
+    .from('chat_conversations')
+    .insert({
+      org_id: orgId,
+      kind,
+      parent_profile_id: parentProfileId,
+      coach_profile_id: coachId,
+      parent_name: parentProfileId ? names.get(parentProfileId) || 'Rodič' : '',
+      coach_name: coachId ? names.get(coachId) || 'Trenér' : null,
+    })
+    .select(CHAT_CONVERSATION_COLS)
+    .single();
+  // Dva naráz: unikátní index pustí jen jednoho, druhý si konverzaci dočte.
+  if (error && error.code !== '23505') throw error;
+  const conversation = data || await find();
+  if (!conversation) throw httpError('Konverzaci se nepodařilo otevřít. Zkus to prosím znovu.', 500);
+  return conversation;
+}
 
 // Otevře konverzaci s protistranou (založí ji, když ještě není). Prázdná
 // konverzace se v seznamech neukazuje, dokud v ní není první zpráva.
@@ -17213,51 +17518,41 @@ app.post('/api/chat/conversations', asyncRoute(async (request, response) => {
   const org = (await chatOrgs([orgId])).get(orgId);
   if (!org?.enabled) throw httpError('Klub má zprávy vypnuté.', 403);
 
-  const find = async () => {
-    let query = supabase.from('chat_conversations').select(CHAT_CONVERSATION_COLS).eq('org_id', orgId).eq('kind', kind);
-    if (parentProfileId) query = query.eq('parent_profile_id', parentProfileId);
-    if (coachId) query = query.eq('coach_profile_id', coachId);
-    const { data, error } = await query.maybeSingle();
-    if (error) throw error;
-    return data;
-  };
-
-  let conversation = await find();
-  if (!conversation) {
-    const profiles = await chatSelectIn('app_profiles', 'id,name', 'id', [parentProfileId, coachId]);
-    const names = new Map(profiles.map((row) => [row.id, row.name]));
-    const { data, error } = await supabase
-      .from('chat_conversations')
-      .insert({
-        org_id: orgId,
-        kind,
-        parent_profile_id: parentProfileId,
-        coach_profile_id: coachId,
-        parent_name: parentProfileId ? names.get(parentProfileId) || 'Rodič' : '',
-        coach_name: coachId ? names.get(coachId) || 'Trenér' : null,
-      })
-      .select(CHAT_CONVERSATION_COLS)
-      .single();
-    // Dva naráz: unikátní index pustí jen jednoho, druhý si konverzaci dočte.
-    if (error && error.code !== '23505') throw error;
-    conversation = data || await find();
-    if (!conversation) throw httpError('Konverzaci se nepodařilo otevřít. Zkus to prosím znovu.', 500);
-  }
+  const conversation = await chatFindOrCreate({ orgId, kind, parentProfileId, coachId });
   response.json({ conversation: chatPublicConversation(conversation, actor) });
 }));
 
 app.get('/api/chat/conversations/:id', asyncRoute(async (request, response) => {
   const actor = await chatActor(request);
   const conversation = await chatLoadConversation(request.params.id);
-  chatAssertCanRead(conversation, actor);
+  const group = await chatAssertCanRead(conversation, actor);
 
   const { data: messageRows, error } = await supabase
     .from('chat_messages')
-    .select('id,sender_profile_id,sender_role,sender_name,body,created_at')
+    .select(CHAT_MESSAGE_COLS)
     .eq('conversation_id', conversation.id)
     .order('created_at', { ascending: false })
     .limit(CHAT_MESSAGES_LIMIT);
   if (error) throw error;
+
+  if (group) {
+    const { data: member, error: memberError } = await supabase.from('chat_group_members').select('unread,muted').eq('conversation_id', conversation.id).eq('profile_id', actor.id).maybeSingle();
+    if (memberError) throw memberError;
+    const [context, writeState, messages] = await Promise.all([
+      chatGroupContext(conversation, actor, group, member),
+      chatWriteState(conversation, actor, group),
+      chatGroupMessages((messageRows || []).reverse(), actor, conversation, group, chatWantsGroups(request)),
+    ]);
+    if (request.query.peek !== '1' && member?.unread !== 0) await chatMarkRead(conversation, actor);
+    response.json({
+      conversation: chatPublicGroup(conversation, actor, group, { ...member, unread: 0 }),
+      context,
+      canWrite: writeState.canWrite,
+      readOnlyReason: writeState.reason,
+      messages,
+    });
+    return;
+  }
 
   const [context, writeState] = await Promise.all([chatContext(conversation, actor), chatWriteState(conversation, actor)]);
   // Otevření = přečteno (admin v dohledu nic neoznačuje, konverzace není jeho).
@@ -17282,31 +17577,34 @@ app.get('/api/chat/conversations/:id', asyncRoute(async (request, response) => {
 app.post('/api/chat/conversations/:id/read', asyncRoute(async (request, response) => {
   const actor = await chatActor(request);
   const conversation = await chatLoadConversation(request.params.id);
-  chatAssertCanRead(conversation, actor);
+  await chatAssertCanRead(conversation, actor);
   await chatMarkRead(conversation, actor);
   response.json({ ok: true });
 }));
 
-app.post('/api/chat/conversations/:id/messages', asyncRoute(async (request, response) => {
-  const actor = await chatActor(request);
-  const conversation = await chatLoadConversation(request.params.id);
-  chatAssertCanRead(conversation, actor);
-
-  const body = String(request.body?.body ?? '').trim();
-  if (!body) throw httpError('Zpráva je prázdná.', 400);
-  if (body.length > CHAT_BODY_MAX) throw httpError(`Zpráva je moc dlouhá, vejde se ${CHAT_BODY_MAX} znaků.`, 400);
-
-  const writeState = await chatWriteState(conversation, actor);
-  if (!writeState.canWrite) throw httpError(writeState.reason || 'Do téhle konverzace psát nejde.', 403);
-
-  const { count, error: rateError } = await supabase
+async function chatAssertRate(actor) {
+  const { count, error } = await supabase
     .from('chat_messages')
     .select('id', { count: 'exact', head: true })
     .eq('sender_profile_id', actor.id)
     .gt('created_at', new Date(Date.now() - 60 * 1000).toISOString());
-  if (rateError) throw rateError;
+  if (error) throw error;
   if ((count || 0) >= CHAT_RATE_PER_MINUTE) throw httpError('Moc zpráv najednou. Chvilku počkej a zkus to znovu.', 429);
+}
 
+// Text zprávy je rovnou v oznámení, takže ho přečte i člověk se starší verzí appky bez chatu.
+const chatPushPreview = (body) => body.replace(/\s+/g, ' ').slice(0, 160);
+// Klepnutí na oznámení otevře v appce rovnou tuhle konverzaci (components/chat/chat-launcher.tsx).
+const chatPushData = (conversation) => ({ type: 'chat', conversationId: conversation.id });
+
+async function chatClubAdmins(orgId) {
+  const { data, error } = await supabase.from('organization_members').select('profile_id').eq('org_id', orgId).eq('role', 'admin');
+  if (error) throw error;
+  return (data || []).map((row) => row.profile_id);
+}
+
+// Zpráva jednomu člověku nebo podpoře. Push protistraně je best-effort, e-mail se neposílá.
+async function chatPost(conversation, actor, body) {
   const { data: message, error } = await supabase.rpc('teamvys_chat_post_message', {
     p_conversation_id: conversation.id,
     p_sender_id: actor.id,
@@ -17316,30 +17614,80 @@ app.post('/api/chat/conversations/:id/messages', asyncRoute(async (request, resp
   });
   if (error) throw error;
 
-  // Push protistraně (best-effort; e-mail se neposílá). Text zprávy je rovnou
-  // v oznámení, takže ho přečte i člověk se starší verzí appky bez chatu.
-  const preview = body.replace(/\s+/g, ' ').slice(0, 160);
-  // Klepnutí na oznámení otevře v appce rovnou tuhle konverzaci (components/chat/chat-launcher.tsx).
-  const pushData = { type: 'chat', conversationId: conversation.id };
   try {
     if (actor.role === 'admin') {
       const org = (await chatOrgs([conversation.org_id])).get(conversation.org_id);
       const recipient = conversation.kind === 'coach_support' ? conversation.coach_profile_id : conversation.parent_profile_id;
-      await sendExpoPushToProfiles([recipient], `Podpora · ${org?.name || 'klub'}`, preview, pushData);
+      await sendExpoPushToProfiles([recipient], `Podpora · ${org?.name || 'klub'}`, chatPushPreview(body), chatPushData(conversation));
     } else {
       const title = `${actor.name} · ${actor.role === 'coach' ? 'trenér' : 'rodič'}`;
-      let recipients = [actor.role === 'coach' ? conversation.parent_profile_id : conversation.coach_profile_id];
-      if (conversation.kind !== 'coach') {
-        // Podporu vyřizuje kterýkoli správce klubu, oznámení dostanou všichni.
-        const { data: admins } = await supabase.from('organization_members').select('profile_id').eq('org_id', conversation.org_id).eq('role', 'admin');
-        recipients = (admins || []).map((row) => row.profile_id);
-      }
-      await sendExpoPushToProfiles(recipients, title, preview, pushData);
+      // Podporu vyřizuje kterýkoli správce klubu, oznámení dostanou všichni.
+      const recipients = conversation.kind === 'coach'
+        ? [actor.role === 'coach' ? conversation.parent_profile_id : conversation.coach_profile_id]
+        : await chatClubAdmins(conversation.org_id);
+      await sendExpoPushToProfiles(recipients, title, chatPushPreview(body), chatPushData(conversation));
     }
   } catch (pushError) {
     console.error('Chat push failed:', pushError?.message || pushError);
   }
+  return message;
+}
 
+// Zpráva do skupiny místa. Členové se počítají teď, takže ji dostane i rodič, který se přihlásil před chvílí,
+// a nedostane ten, jehož dítě už na místo nechodí.
+async function chatPostToGroup(conversation, actor, group, body) {
+  const roles = new Map([
+    ...group.coachIds.map((id) => [id, 'coach']),
+    ...Array.from(group.parents.keys(), (id) => [id, 'parent']),
+    ...(await chatClubAdmins(conversation.org_id)).map((id) => [id, 'admin']),
+    [actor.id, actor.role],
+  ]);
+  const [settings, memberRes] = await Promise.all([
+    chatSelectIn('chat_profile_settings', 'profile_id,hidden_profile_ids', 'profile_id', Array.from(group.parents.keys())),
+    supabase.from('chat_group_members').select('profile_id,muted').eq('conversation_id', conversation.id),
+  ]);
+  if (memberRes.error) throw memberRes.error;
+  const blockedBy = new Set(settings.filter((row) => actor.role === 'parent' && (row.hidden_profile_ids || []).includes(actor.id)).map((row) => row.profile_id));
+
+  const { data: message, error } = await supabase.rpc('teamvys_chat_post_group_message', {
+    p_conversation_id: conversation.id,
+    p_sender_id: actor.id,
+    p_sender_role: actor.role,
+    p_sender_name: actor.name,
+    p_body: body,
+    p_members: Array.from(roles, ([id, role]) => ({ id, role, quiet: blockedBy.has(id) })),
+  });
+  if (error) throw error;
+
+  try {
+    const members = new Map((memberRes.data || []).map((row) => [row.profile_id, row]));
+    const canMute = new Set(settings.map((row) => row.profile_id));
+    const recipients = Array.from(roles)
+      .filter(([id, role]) => id !== actor.id && !blockedBy.has(id) && !chatGroupMuted(members.get(id), role)
+        // Zprávy ostatních rodičů cinkají jen rodiči, jehož appka umí skupinu ztlumit.
+        && (actor.role !== 'parent' || role !== 'parent' || canMute.has(id)))
+      .map(([id]) => id);
+    await sendExpoPushToProfiles(recipients, chatPlaceTitle(conversation.place), `${chatSenderLabel(actor.role, actor.name)}: ${chatPushPreview(body)}`, chatPushData(conversation));
+  } catch (pushError) {
+    console.error('Chat push failed:', pushError?.message || pushError);
+  }
+  return message;
+}
+
+app.post('/api/chat/conversations/:id/messages', asyncRoute(async (request, response) => {
+  const actor = await chatActor(request);
+  const conversation = await chatLoadConversation(request.params.id);
+  const group = await chatAssertCanRead(conversation, actor);
+
+  const body = String(request.body?.body ?? '').trim();
+  if (!body) throw httpError('Zpráva je prázdná.', 400);
+  if (body.length > CHAT_BODY_MAX) throw httpError(`Zpráva je moc dlouhá, vejde se ${CHAT_BODY_MAX} znaků.`, 400);
+
+  const writeState = await chatWriteState(conversation, actor, group);
+  if (!writeState.canWrite) throw httpError(writeState.reason || 'Do téhle konverzace psát nejde.', 403);
+  await chatAssertRate(actor);
+
+  const message = group ? await chatPostToGroup(conversation, actor, group, body) : await chatPost(conversation, actor, body);
   response.json({
     message: {
       id: message.id,
@@ -17350,6 +17698,68 @@ app.post('/api/chat/conversations/:id/messages', asyncRoute(async (request, resp
       mine: true,
     },
   });
+}));
+
+// Oznámení ze skupiny zapnout a vypnout.
+app.post('/api/chat/conversations/:id/mute', asyncRoute(async (request, response) => {
+  const actor = await chatActor(request);
+  const conversation = await chatLoadConversation(request.params.id);
+  if (!await chatAssertCanRead(conversation, actor)) throw httpError('Ztlumit jde jen skupinu.', 400);
+  const muted = request.body?.muted === true;
+  await chatSaveMember(conversation, actor, { muted });
+  response.json({ muted });
+}));
+
+// Jedna zpráva ve skupině pro smazání, nahlášení a zablokování. Obchody s appkami tohle u skupin, kde si píšou lidé,
+// kteří se neznají, vyžadují (App Store 1.2), a trenér potřebuje mít jak uklidit.
+async function chatGroupMessage(request) {
+  const actor = await chatActor(request);
+  const conversation = await chatLoadConversation(request.params.id);
+  if (!await chatAssertCanRead(conversation, actor)) throw httpError('Tohle jde jen se zprávou ve skupině.', 400);
+  const id = String(request.params.messageId || '');
+  if (!/^[0-9a-f-]{36}$/i.test(id)) throw httpError('Zpráva nebyla nalezena.', 404);
+  const { data: message, error } = await supabase.from('chat_messages').select(CHAT_MESSAGE_COLS).eq('id', id).eq('conversation_id', conversation.id).maybeSingle();
+  if (error) throw error;
+  if (!message) throw httpError('Zpráva nebyla nalezena.', 404);
+  return { actor, conversation, message, mine: message.sender_profile_id === actor.id };
+}
+
+// Smazat smí každý svou zprávu, trenér i zprávy rodičů a správce klubu všechny.
+app.post('/api/chat/conversations/:id/messages/:messageId/delete', asyncRoute(async (request, response) => {
+  const { actor, message, mine } = await chatGroupMessage(request);
+  if (!mine && actor.role !== 'admin' && !(actor.role === 'coach' && message.sender_role === 'parent')) throw httpError('Smazat můžeš jen svoji zprávu.', 403);
+  if (!message.deleted_at) {
+    const { error } = await supabase.rpc('teamvys_chat_delete_message', { p_message_id: message.id, p_deleted_by: actor.id });
+    if (error) throw error;
+  }
+  response.json({ ok: true });
+}));
+
+// Nahlášení přijde klubu jako zpráva od toho, kdo hlásí, do jeho konverzace s podporou.
+app.post('/api/chat/conversations/:id/messages/:messageId/report', asyncRoute(async (request, response) => {
+  const { actor, conversation, message, mine } = await chatGroupMessage(request);
+  if (actor.role === 'admin') throw httpError('Správce klubu může zprávu rovnou smazat.', 400);
+  if (mine || message.deleted_at) throw httpError('Tuhle zprávu nahlásit nejde.', 400);
+  await chatAssertRate(actor);
+  const when = new Intl.DateTimeFormat('cs-CZ', { timeZone: 'Europe/Prague', day: 'numeric', month: 'numeric', hour: 'numeric', minute: '2-digit' }).format(new Date(message.created_at));
+  const support = await chatFindOrCreate(actor.role === 'coach'
+    ? { orgId: conversation.org_id, kind: 'coach_support', coachId: actor.id }
+    : { orgId: conversation.org_id, kind: 'support', parentProfileId: actor.id });
+  await chatPost(support, actor, `Nahlašuji zprávu ve skupině ${chatPlaceTitle(conversation.place)}.\n\n${chatSenderLabel(message.sender_role, message.sender_name)} (${when}):\n„${message.body}“`);
+  response.json({ ok: true });
+}));
+
+// Rodič si může jiného rodiče zablokovat: jeho zprávy se mu ve skupinách přestanou ukazovat i oznamovat.
+app.post('/api/chat/conversations/:id/messages/:messageId/block', asyncRoute(async (request, response) => {
+  const { actor, message, mine } = await chatGroupMessage(request);
+  if (actor.role !== 'parent' || message.sender_role !== 'parent' || mine || !message.sender_profile_id) throw httpError('Zablokovat můžeš jen jiného rodiče.', 400);
+  const blocked = request.body?.blocked === true;
+  const hidden = await chatHiddenSenders(actor);
+  if (blocked) hidden.add(message.sender_profile_id);
+  else hidden.delete(message.sender_profile_id);
+  const { error } = await supabase.from('chat_profile_settings').upsert({ profile_id: actor.id, hidden_profile_ids: Array.from(hidden) }, { onConflict: 'profile_id' });
+  if (error) throw error;
+  response.json({ blocked });
 }));
 
 app.use((error, request, response, _next) => {
