@@ -952,7 +952,18 @@ nebo iniciály, jméno, šedě křestní jména dětí (`who`), jeden řádek n�
 platí (`due`). Místo, vstupy a telefon do seznamu nepatří: trenér je má v hlavičce vlákna (dítě · místo, pod tím platba),
 klepnutí na hlavičku rozbalí podrobnosti, telefon je tlačítko vpravo. Náhled se krátí na celá slova podle šířky řádku
 (šířka z `onLayout`), ne přes `numberOfLines`. Počet nepřečtených je jen fialové číslo, bez kolečka. Chyba odeslání
-se ukáže jednou, pod zprávou, i s důvodem od serveru. Pole `who`, `due`, `photoUrl`, `orgName` posílá server.
+se ukáže jednou, pod zprávou, i s důvodem od serveru. Pole `who`, `due`, `photoUrl`, `places`, `orgName` posílá server.
+**Podržení řádku (David 15. 12.: „když dlouze podržím, chci vědět, kde to je, trenér, a v chatu to bude nahoře
+v hlavičce“):** pod řádkem se rozbalí, kde trenér trénuje (rodič vidí jen místa, kam chodí jeho děti), u rodiče kam chodí
+jeho děti (sourozenci na různých místech každý zvlášť) a u podpory název klubu. Klepnutí dál otevírá konverzaci, otevřený je
+vždy jen jeden řádek. Funguje i ve výběru „Napsat …“. Texty skládá `holdInfo` v `lib/chat-format.ts`, gesto `useHeldRow`
+v `chat-rows.tsx`. V hlavičce konverzace s trenérem je totéž místo pořád vidět (`headerPlaces`; ve víc než dvou městech jen
+města). Místa píše jedna funkce `placeLines`: bez „ · “, město se neopakuje, když je už v názvu školy.
+**Past (Safari):** zákaz označování textu při podržení musí mít i `WebkitUserSelect`, samotné `userSelect` jako vložený
+styl react-native-web nedoplní a iPhone by při podržení označoval text.
+**Logo u Podpory:** místo fotky je logo klubu (`photoUrl` u podpory = `organizations.logo_url` z úložiště `org-assets`, server
+`chatOrgLogo`; Team VYS ho v databázi nemá, server posílá ikonu webu appky a appka kreslí přibalenou kočku). Klub bez loga má
+iniciály názvu. Ukázkový klub má vymyšlené logo `DEMO_CLUB_LOGO`, je proto i na jeho kartičce permanentky.
 **Fotky trenérů:** server posílá jen cestu `/api/public/coaches/<id>/photo` (`chatCoachPhotos`), obrázek sám je v DB jako
 `data:` URL a do seznamu nesmí; klient cestu doplní o adresu API (`chatPhotoUrl`, v adminu `adminChatPhotoUrl`). Rodiče
 fotky nemají, mají iniciály. Název klubu u „Podpora“ vidí jen rodič s dětmi ve více klubech.
