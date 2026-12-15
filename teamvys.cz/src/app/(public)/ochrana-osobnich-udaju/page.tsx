@@ -134,7 +134,7 @@ export default function PrivacyPolicyPage() {
               <Eyebrow>Doba uchování</Eyebrow>
               <h2 className="mt-2 text-2xl font-black md:text-3xl">Jak dlouho údaje držíme</h2>
               <ul className="mt-4 space-y-3 text-sm leading-7 text-white/70">
-                <Bullet>Údaje o dítěti a zákonném zástupci — po dobu účasti v klubu a 3 roky poté.</Bullet>
+                <Bullet>Údaje o dítěti a zákonném zástupci — po dobu účasti v klubu a nejdéle 3 roky poté. Když požádáte o zrušení účtu, smažeme je do 30 dnů.</Bullet>
                 <Bullet>Zdravotní údaje — pouze po dobu účasti dítěte, pak je mažeme.</Bullet>
                 <Bullet>Účetní a daňové doklady — 10 let, jak vyžaduje zákon.</Bullet>
                 <Bullet>Poptávky z reklamních formulářů — 6 měsíců od získání kontaktu.</Bullet>

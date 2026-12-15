@@ -589,8 +589,13 @@ function normalizeActivityType(value) {
   return null;
 }
 
+function normalizeDiscountCode(code) {
+  return String(code || '').trim().toUpperCase().replace(/\s+/g, '');
+}
+
+/** Obecné kódy Team VYS. U jiných klubů neplatí, viz clubRewardDiscount. */
 function rewardDiscountForCode(code, productType) {
-  const normalizedCode = String(code || '').trim().toUpperCase().replace(/\s+/g, '');
+  const normalizedCode = normalizeDiscountCode(code);
   const normalizedType = normalizeActivityType(productType);
   if (!normalizedCode) return null;
   return rewardDiscountRules.find((rule) => normalizedCode.endsWith(rule.suffix) && rule.type === normalizedType) || null;
@@ -687,6 +692,59 @@ async function gameVoucherDiscount(code, orgId, productType, family = {}) {
   const percent = Math.max(0, Math.round(Number(data.percent) || 0));
   if (!percent) return null;
   return { percent, voucherId: data.id };
+}
+
+/**
+ * Sleva u jiného klubu než Team VYS. Obecné kódy (…-KROUZEK-20, …-WORKSHOP-15) zná každý a platí
+ * pořád dokola, proto je kluby neberou. Klub dává slevu jen jako odměnu na herní cestě (admin → Hra):
+ * kód musí být přesně ten z cesty, klub ho musí mít právě zapnutý a každá vyzvednutá odměna
+ * dítěte nebo jeho sourozence platí na jeden zaplacený kroužek.
+ */
+async function clubRewardDiscount(code, product, family) {
+  const normalized = normalizeDiscountCode(code);
+  const refused = httpError('Tenhle slevový kód u tohohle klubu neplatí.', 409);
+  const percent = Number(/^CESTA-KROUZEK-(\d+)$/.exec(normalized)?.[1]);
+  if (!percent || normalizeActivityType(product.type) !== 'Krouzek') throw refused;
+
+  const { reward_path: path } = await orgGameSettings(product.org_id);
+  const offered = (Array.isArray(path) ? path : [])
+    .some((item) => item?.kind === 'discount' && item.enabled !== false && Number(item.discountPercent ?? 5) === percent);
+  if (!offered) throw refused;
+
+  const childIds = [family.participantId];
+  if (family.parentProfileId) {
+    const { data: siblings, error } = await supabase.from('participants').select('id').eq('parent_profile_id', family.parentProfileId);
+    if (error) throw error;
+    for (const sibling of siblings || []) if (!childIds.includes(sibling.id)) childIds.push(sibling.id);
+  }
+  const [claims, purchases] = await Promise.all([
+    supabase.from('participant_reward_claims').select('payload').eq('reward_kind', 'discount').in('participant_id', childIds),
+    supabase.from('parent_purchases').select('discount_code').eq('org_id', product.org_id).eq('status', 'Zaplaceno').not('discount_code', 'is', null).in('participant_id', childIds),
+  ]);
+  if (claims.error) throw claims.error;
+  if (purchases.error) throw purchases.error;
+  const earned = (claims.data || []).filter((row) => normalizeDiscountCode(row.payload?.code) === normalized).length;
+  const used = (purchases.data || []).filter((row) => normalizeDiscountCode(row.discount_code) === normalized).length;
+  if (!earned) throw refused;
+  if (used >= earned) throw httpError('Tenhle slevový kód už byl použitý.', 409);
+  return { percent };
+}
+
+/** Sleva podle kódu z pokladny. `voucher` = jednorázová výhra z automatu, kterou po zaplacení odepíše webhook. */
+async function checkoutDiscount(discountCode, product, family) {
+  if (!discountCode) return { voucher: null, discount: null };
+  // Dárkový poukaz se neuplatňuje jako sleva — jde vlastní cestou
+  // (/api/gift-vouchers/redeem), protože permanentku dává zdarma.
+  if (normalizeDiscountCode(discountCode).startsWith(`${GIFT_VOUCHER_PREFIX}-`)) {
+    throw httpError('Dárkový poukaz se neplatí kartou — potvrď ho tlačítkem Uplatnit poukaz.', 409);
+  }
+  // Nejdřív jednorázová výhra z automatu (unikátní kód, org produktu), pak obecná pravidla.
+  const voucher = await gameVoucherDiscount(discountCode, product.org_id, product.type, family);
+  if (voucher) return { voucher, discount: voucher };
+  const isTeamVys = (product.org_id || VYS_ORG_ID) === VYS_ORG_ID;
+  const discount = isTeamVys ? rewardDiscountForCode(discountCode, product.type) : await clubRewardDiscount(discountCode, product, family);
+  if (!discount) throw new Error('Slevový kód nejde použít pro tento produkt.');
+  return { voucher: null, discount };
 }
 
 const czechWeekdays = ['Neděle', 'Pondělí', 'Úterý', 'Středa', 'Čtvrtek', 'Pátek', 'Sobota'];
@@ -1647,8 +1705,11 @@ function purchaseRowFromPaymentIntent(paymentIntent, metadata, status = 'Čeká 
 // event_id = payment intent id — appka posílá browser Purchase se stejným id,
 // Meta je dedupuje. Bez tokenu v env je to no-op; chyba nikdy neshodí webhook.
 const META_PIXEL_ID = '1729085625407355';
-async function safelySendMetaPurchaseEvent(purchase, receiptEmail) {
+// Jen se souhlasem z cookie lišty webové appky (`ad_consent` v metadatech platby). Platba z telefonu,
+// ze starší appky nebo po odmítnutí ho nemá a Metě se neposílá nic — slibují to zásady ochrany údajů.
+async function safelySendMetaPurchaseEvent(purchase, receiptEmail, metadata) {
   try {
+    if (metadata?.ad_consent !== '1') return;
     const token = process.env.META_CAPI_ACCESS_TOKEN;
     if (!token || !purchase?.stripe_payment_intent_id) return;
     // Pixel patří Team VYS — nákupy rodičů jiných klubů do něj neposíláme.
@@ -1746,7 +1807,7 @@ async function finalizePaymentIntent(paymentIntent, { sourceOrgId = null } = {})
   }
   if (existingPurchase?.status !== 'Zaplaceno') {
     await safelySendPaymentConfirmationEmail(data, metadata.receipt_email || paymentIntent.receipt_email);
-    await safelySendMetaPurchaseEvent(data, metadata.receipt_email || paymentIntent.receipt_email);
+    await safelySendMetaPurchaseEvent(data, metadata.receipt_email || paymentIntent.receipt_email, metadata);
   }
   return data;
 }
@@ -4947,6 +5008,7 @@ app.post('/api/payments/membership-subscription', asyncRoute(async (request, res
     price_label: product.price_label || `${amount} Kč`,
     org_id: orgId,
     receipt_email: receiptEmail || '',
+    ad_consent: request.body.adConsent === true ? '1' : '',
   };
 
   const session = await orgStripe.checkout.sessions.create({
@@ -5147,7 +5209,8 @@ async function handleMembershipInvoicePaid(invoice, stripeClient, sourceOrgId = 
 
   if (existing?.status !== 'Zaplaceno') {
     await safelySendPaymentConfirmationEmail(purchase, metadata.receipt_email || invoice.customer_email);
-    await safelySendMetaPurchaseEvent(purchase, metadata.receipt_email || invoice.customer_email);
+    // Automatické obnovy už ne: souhlas dal rodič u první platby a mezitím ho mohl odvolat.
+    if (invoice.billing_reason === 'subscription_create') await safelySendMetaPurchaseEvent(purchase, metadata.receipt_email || invoice.customer_email, metadata);
   }
   return true;
 }
@@ -5395,16 +5458,7 @@ app.post('/api/payments/checkout', asyncRoute(async (request, response) => {
   await assertRequiredDocumentsSigned(product, participantId, participantName);
   const originalAmount = Math.round(Number(product.price));
   const discountCode = optionalString(request.body.discountCode);
-  // Nejdřív jednorázová výhra z automatu (unikátní kód, org produktu), pak obecná pravidla.
-  // Dárkový poukaz se neuplatňuje jako sleva — jde vlastní cestou
-  // (/api/gift-vouchers/redeem), protože permanentku dává zdarma.
-  if (discountCode && String(discountCode).trim().toUpperCase().startsWith(`${GIFT_VOUCHER_PREFIX}-`)) {
-    throw httpError('Dárkový poukaz se neplatí kartou — potvrď ho tlačítkem Uplatnit poukaz.', 409);
-  }
-  const voucher = discountCode ? await gameVoucherDiscount(discountCode, product.org_id, product.type, { participantId, parentProfileId }) : null;
-  const discount = voucher ?? (discountCode ? rewardDiscountForCode(discountCode, product.type) : null);
-
-  if (discountCode && !discount) throw new Error('Slevový kód nejde použít pro tento produkt.');
+  const { voucher, discount } = await checkoutDiscount(discountCode, product, { participantId, parentProfileId });
 
   const codeDiscountAmount = discount ? Math.round((originalAmount * discount.percent) / 100) : 0;
   // Sourozenecká sleva je pravidlo Team VYS, jiným klubům ji sami nedáváme.
@@ -5772,16 +5826,7 @@ app.post('/api/payments/payment-intent', asyncRoute(async (request, response) =>
   await assertRequiredDocumentsSigned(product, participantId, participantName);
   const originalAmount = Math.round(Number(product.price));
   const discountCode = optionalString(request.body.discountCode);
-  // Nejdřív jednorázová výhra z automatu (unikátní kód, org produktu), pak obecná pravidla.
-  // Dárkový poukaz se neuplatňuje jako sleva — jde vlastní cestou
-  // (/api/gift-vouchers/redeem), protože permanentku dává zdarma.
-  if (discountCode && String(discountCode).trim().toUpperCase().startsWith(`${GIFT_VOUCHER_PREFIX}-`)) {
-    throw httpError('Dárkový poukaz se neplatí kartou — potvrď ho tlačítkem Uplatnit poukaz.', 409);
-  }
-  const voucher = discountCode ? await gameVoucherDiscount(discountCode, product.org_id, product.type, { participantId, parentProfileId }) : null;
-  const discount = voucher ?? (discountCode ? rewardDiscountForCode(discountCode, product.type) : null);
-
-  if (discountCode && !discount) throw new Error('Slevový kód nejde použít pro tento produkt.');
+  const { voucher, discount } = await checkoutDiscount(discountCode, product, { participantId, parentProfileId });
 
   const codeDiscountAmount = discount ? Math.round((originalAmount * discount.percent) / 100) : 0;
   // Sourozenecká sleva je pravidlo Team VYS, jiným klubům ji sami nedáváme.
@@ -5818,6 +5863,7 @@ app.post('/api/payments/payment-intent', asyncRoute(async (request, response) =>
     ...purchaseTerm(product),
     training_days: trainingDays ? trainingDays.join(',') : '',
     extra_places: extraPlaces ? extraPlaces.join('|') : '',
+    ad_consent: request.body.adConsent === true ? '1' : '',
   };
 
   const { orgStripe: piOrgStripe, orgName: piOrgName, stripeAccount: piStripeAccount } = await getProductOrgStripe(product);
@@ -10721,18 +10767,44 @@ app.post('/api/admin/products', asyncRoute(async (request, response) => {
   response.status(201).json({ id: data.id });
 }));
 
+function coachIdList(value) {
+  return Array.isArray(value) ? Array.from(new Set(value.filter((item) => typeof item === 'string' && item.trim()))) : null;
+}
+
+// Kdo se ke kroužku nebo workshopu zapsal sám v aplikaci a nikdo ho nepřiřadil: Map(produkt → [trenér]).
+// Do products.coach_ids se takový trenér nepíše, protože odtud se jména ukazují rodičům a na webu.
+async function signedCoachesByProduct(orgId) {
+  const { data, error } = await supabase.rpc('teamvys_signed_coaches', { p_org_id: orgId });
+  if (error) throw error;
+  const byProduct = new Map();
+  for (const row of data || []) byProduct.set(row.product_id, [...(byProduct.get(row.product_id) || []), row.coach_id].sort());
+  return byProduct;
+}
+
+// Změna trenérů. Ukládá se jen rozdíl proti `before`, ne celý seznam: kdo se mezitím zapsal sám nebo
+// koho přiřadil někdo jiný, zůstane. Databáze změnu propíše do obou variant kroužku (10/15 vstupů)
+// i trenérovi do aplikace (coach_sessions) a vrátí výsledné products.coach_ids.
+async function changeProductCoaches(productId, { before, after, oneRemoval = false }) {
+  const added = after.filter((id) => !before.includes(id));
+  let removed = before.filter((id) => !after.includes(id));
+  if (oneRemoval) removed = added.length > 0 ? [] : removed.slice(0, 1);
+  const { data, error } = await supabase.rpc('teamvys_change_product_coaches', { p_product_id: productId, p_add: added, p_remove: removed });
+  if (error) throw error;
+  return data || [];
+}
+
 // Samostatná změna přiřazení trenérů k produktu (admin, org-scoped).
 app.post('/api/admin/products/:id/coaches', asyncRoute(async (request, response) => {
   requireServices();
   const profile = await requireAdmin(request);
   const orgId = await adminOrgId(profile);
   const productId = requiredString(request.params.id, 'product id');
-  const coachIds = Array.isArray(request.body.coachIds) ? request.body.coachIds.filter((value) => typeof value === 'string') : null;
+  const coachIds = coachIdList(request.body.coachIds);
   if (!coachIds) throw httpError('coachIds musí být pole.', 400);
 
   const { data: product, error: productError } = await supabase
     .from('products')
-    .select('id,org_id')
+    .select('id,org_id,coach_ids')
     .eq('id', productId)
     .maybeSingle();
   if (productError) throw productError;
@@ -10740,9 +10812,9 @@ app.post('/api/admin/products/:id/coaches', asyncRoute(async (request, response)
     throw httpError('Tento produkt nepatří do tvé organizace.', 403);
   }
 
-  const { error } = await supabase.from('products').update({ coach_ids: coachIds }).eq('id', productId);
-  if (error) throw error;
-  response.json({ ok: true, coachIds });
+  // Admin posílá i seznam před změnou, aby šel odebrat i trenér, který se zapsal sám.
+  const before = coachIdList(request.body.previousCoachIds) ?? product.coach_ids ?? [];
+  response.json({ ok: true, coachIds: await changeProductCoaches(productId, { before, after: coachIds }) });
 }));
 
 // Zájemci o kroužky v testovacím režimu — vidí jen admin (org-scoped).
@@ -11736,6 +11808,18 @@ app.get('/api/coordinator/overview', asyncRoute(async (request, response) => {
 
   const financeData = await computeRegionFinance(coordinator.orgId, coordinator.region, coordinator.percent, coordinator.id, coordinator.commissionEnabled);
 
+  // U kroužku trénuje i ten, kdo se zapsal sám v aplikaci — koordinátor ho vidí mezi trenéry kroužku.
+  // Když seznam selže, přehled kraje se načte aspoň s přiřazenými.
+  try {
+    const signedCoaches = await signedCoachesByProduct(coordinator.orgId);
+    financeData.products = (financeData.products || []).map((product) => ({
+      ...product,
+      coach_ids: [...(product.coach_ids || []), ...(signedCoaches.get(product.id) || [])],
+    }));
+  } catch (signedError) {
+    console.error('[coordinator/overview] zapsaní trenéři se nenačetli:', signedError?.message || signedError);
+  }
+
   // Smlouvy (DPP/HPP) koordinátora — ať v aplikaci vidí stav a může si stáhnout PDF.
   const { data: contractRows, error: contractsError } = await supabase
     .from('coordinator_contract_files')
@@ -12382,12 +12466,12 @@ app.post('/api/coordinator/products/:id/coaches', asyncRoute(async (request, res
   requireServices();
   const coordinator = await requireCoordinator(request);
   const productId = requiredString(request.params.id, 'product id');
-  const coachIds = Array.isArray(request.body.coachIds) ? request.body.coachIds.filter((value) => typeof value === 'string') : null;
+  const coachIds = coachIdList(request.body.coachIds);
   if (!coachIds) throw httpError('coachIds musí být pole.', 400);
 
   const { data: product, error: productError } = await supabase
     .from('products')
-    .select('id,org_id,region')
+    .select('id,org_id,region,coach_ids')
     .eq('id', productId)
     .maybeSingle();
   if (productError) throw productError;
@@ -12395,9 +12479,12 @@ app.post('/api/coordinator/products/:id/coaches', asyncRoute(async (request, res
     throw httpError('Tento produkt nepatří do tvého kraje.', 403);
   }
 
-  const { error } = await supabase.from('products').update({ coach_ids: coachIds }).eq('id', productId);
-  if (error) throw error;
-  response.json({ ok: true, coachIds });
+  let before = coachIdList(request.body.previousCoachIds);
+  // Starší appka pošle jen nový seznam, v kalendáři navíc nejvýš dva trenéry. Jedno ťuknutí je
+  // jedna změna, proto se podle neúplného seznamu nikdy neodebere víc než jeden trenér.
+  const oneRemoval = !before;
+  if (!before) before = [...(product.coach_ids || []), ...((await signedCoachesByProduct(coordinator.orgId)).get(productId) || [])];
+  response.json({ ok: true, coachIds: await changeProductCoaches(productId, { before, after: coachIds, oneRemoval }) });
 }));
 
 // Nepovinné kontaktní údaje k tělocvičně — může doplnit i koordinátor.
