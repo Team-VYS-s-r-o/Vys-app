@@ -39,7 +39,7 @@ git -c credential.helper= -c "http.https://github.com/.extraheader=Authorization
 - Externí organizace: `getOrgStripe`/`requireOrgStripe`; Team VYS jede přes platformní Stripe.
 
 ## Důležité záznamy
-- Legal verze webu: aplikacevys.cz `src/components/legal/legal-layout.tsx` (`LEGAL_VERSION`) + vys-aplikace `lib/legal.ts` — **bumpovat obě současně** při změně podmínek.
+- Legal verze webu: aplikacevys.cz `src/components/legal/legal-layout.tsx` (`LEGAL_VERSION`) + vys-aplikace `lib/legal.ts` — **bumpovat obě současně** při změně podmínek. Znovu potvrdit je rodiče musí jen po zvednutí `LEGAL_CONSENT_VERSION` (past 9 v `docs/app-architecture.md`).
 - Platby rodičů jen přes web/aplikaci (Stripe), ne in-app purchases (30% poplatek storů).
 
 ---

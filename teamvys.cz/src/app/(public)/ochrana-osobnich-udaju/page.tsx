@@ -20,7 +20,7 @@ export const metadata = {
   },
 };
 
-const EFFECTIVE_FROM = '14. 10. 2026';
+const EFFECTIVE_FROM = '15. 12. 2026';
 
 export default function PrivacyPolicyPage() {
   return (
@@ -88,6 +88,11 @@ export default function PrivacyPolicyPage() {
                 Historie objednávek, zaplacené permanentky a vstupy. Čísla platebních karet nikdy nevidíme ani
                 neukládáme — platbu zpracovává poskytovatel platební brány.
               </Item>
+              <Item term="Zprávy v chatu">
+                Text zprávy, kdo a kdy ji napsal a kdy byla přečtena. Zprávy rodiče s trenérem může číst i vedení
+                klubu. Zprávy ve skupině místa tréninku čtou všichni rodiče, jejichž dítě tam chodí, trenéři a
+                vedení klubu, i když se přidají později.
+              </Item>
               <Item term="Fotografie a video">
                 Záznamy z tréninků, táborů a workshopů — pouze na základě samostatného souhlasu.
               </Item>
@@ -108,11 +113,12 @@ export default function PrivacyPolicyPage() {
               <dl className="mt-5 space-y-5">
                 <Item term="Plnění smlouvy — čl. 6 odst. 1 písm. b) GDPR">
                   Přihlášení dítěte do kroužku, na tábor nebo workshop, vedení docházky, vystavení permanentky a
-                  komunikace o provozu.
+                  komunikace o provozu, i v chatu aplikace.
                 </Item>
                 <Item term="Oprávněný zájem — čl. 6 odst. 1 písm. f) GDPR">
                   Bezpečnost na tréninku, ochrana našeho majetku a nároků, a dále kontaktování zájemců, kteří nám
-                  sami nechali telefon v poptávkovém formuláři.
+                  sami nechali telefon v poptávkovém formuláři. Patří sem i přístup vedení klubu ke zprávám rodičů
+                  s trenéry kvůli bezpečnosti dětí a řešení stížností.
                 </Item>
                 <Item term="Souhlas — čl. 6 odst. 1 písm. a) a čl. 9 odst. 2 písm. a) GDPR">
                   Zdravotní údaje dítěte, fotografie a videa, zasílání newsletteru. Souhlas je dobrovolný a můžete ho
@@ -132,6 +138,7 @@ export default function PrivacyPolicyPage() {
                 <Bullet>Zdravotní údaje — pouze po dobu účasti dítěte, pak je mažeme.</Bullet>
                 <Bullet>Účetní a daňové doklady — 10 let, jak vyžaduje zákon.</Bullet>
                 <Bullet>Poptávky z reklamních formulářů — 6 měsíců od získání kontaktu.</Bullet>
+                <Bullet>Zprávy v chatu — 12 měsíců od odeslání, potom se automaticky smažou.</Bullet>
                 <Bullet>Fotografie a videa — do odvolání souhlasu.</Bullet>
               </ul>
             </Card>
@@ -151,6 +158,9 @@ export default function PrivacyPolicyPage() {
               <Item term="Supabase">Databáze a hosting aplikace, servery v EU.</Item>
               <Item term="Vercel Inc.">Hosting webu teamvys.cz a aplikace.</Item>
               <Item term="Stripe">Zpracování platebních transakcí.</Item>
+              <Item term="Expo, Google a Apple">
+                Doručování oznámení do telefonu včetně textu zprávy z chatu.
+              </Item>
               <Item term="Meta Platforms Ireland Ltd.">
                 Údaje z poptávkových formulářů na Facebooku a Instagramu, které vyplníte vy sami, a po vašem
                 souhlasu v cookie liště také měření návštěvnosti a konverzí nástrojem Meta Pixel (včetně

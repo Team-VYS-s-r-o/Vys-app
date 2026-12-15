@@ -17760,6 +17760,19 @@ app.post('/api/chat/conversations/:id/messages/:messageId/report', asyncRoute(as
   response.json({ ok: true });
 }));
 
+// Jednou denně (Vercel cron): zprávy starší než 12 měsíců zmizí. Dobu drží SQL funkce a slibují ji
+// zásady ochrany osobních údajů i zpracovatelská smlouva, měnit jen všechno zároveň.
+app.get('/api/cron/chat-retention', asyncRoute(async (request, response) => {
+  const secret = process.env.CRON_SECRET;
+  if (!secret) throw httpError('CRON_SECRET není nastavený, úklid chatu neběží.', 503);
+  if (request.get('authorization') !== `Bearer ${secret}`) throw httpError('Neplatný klíč.', 401);
+  requireServices();
+  const { data, error } = await supabase.rpc('teamvys_chat_purge_old');
+  if (error) throw error;
+  console.log('Chat retention:', JSON.stringify(data));
+  response.json({ ok: true, ...data });
+}));
+
 // Rodič si může jiného rodiče zablokovat: jeho zprávy se mu ve skupinách přestanou ukazovat i oznamovat.
 app.post('/api/chat/conversations/:id/messages/:messageId/block', asyncRoute(async (request, response) => {
   const { actor, message, mine } = await chatGroupMessage(request);

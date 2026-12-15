@@ -171,7 +171,7 @@ Ověřeno 12. 12. na testovací externí organizaci: všechny dotčené tabulky 
 | Koordinátoři a kraje | `module_coordinators` | Admin: Uživatelé → Koordinátoři, záložka Koordinátoři ve Výplatách, filtr krajů, barvy koordinátorů, kraj ve formuláři produktu. Appka: koordinátor vidí jen vysvětlení „Koordinátoři jsou v klubu vypnutí“ (bez lišty, přímé odkazy vedou na něj). Server: koordinátorské endpointy vrací 403. |
 | Profil dítěte (tři stavy) | `shared_mascots`, `shared_leaderboard`, `shared_game`, `shared_arenas`, `shared_attendance_quest_map` | `childProfileMode()`: **simple** = všech pět vypnuto (Přehled se jménem a dalším tréninkem, Docházka = „Moje tréninky“, bez HUD). **rewards** = maskoti + žebříček (klubíčka, bedny s maskoty bez karet a granulí, žebříček klubíček). **game** = všech pět (souboj, automat, arény, trofeje, kamarádi, Cesta). Záložka Cesta (`rewards.tsx`) jen při `shared_attendance_quest_map`. Sekce Hra v adminu jen v `game`. |
 | NFC kartičky | `module_nfc` | Admin: sekce NFC kartičky. Appka: čip v permanentce, NFC sken u trenéra, záloha za kartičku. Docházka jde jen ručně, QR zůstává pro první lekci a vstupenky. Server: `nfcCardStateForParticipant` vrací `enabled: false`, upomínky kartiček 409, forgot-card a nfc-bonus-entry `sent: false, reason: 'module-off'`. `attendance_coins_nfc_only` platí jen se zapnutým NFC (migrace `20261212203000_module_nfc_manual_attendance.sql`). |
-| Chat s rodiči a trenéry | `module_chat` | Výchozí zapnuto (VYS i nové kluby). Admin: sekce Chat. Appka: tlačítko Zprávy u rodiče a trenéra, obrazovky `/chat`, `/chat/konverzace` a `/chat/nova` (stará `/coach-chat` jen přesměruje). Server: `/api/chat/*` vrací `enabled: false` a psaní 403. Zprávy se nemažou. Popis v sekci „Chat“ na konci. |
+| Chat s rodiči a trenéry | `module_chat` | Výchozí zapnuto (VYS i nové kluby). Admin: sekce Chat. Appka: tlačítko Zprávy u rodiče a trenéra, obrazovky `/chat`, `/chat/konverzace` a `/chat/nova` (stará `/coach-chat` jen přesměruje). Server: `/api/chat/*` vrací `enabled: false` a psaní 403. Zprávy se mažou po 12 měsících. Popis v sekci „Chat“ na konci. |
 | Tábory | `trainer_camps` | Prodej a docházka táborů. |
 | Workshopy | `trainer_workshop_registration` | Prodej vstupenek, zápis trenérů a docházka workshopů. Vypnutý modul workshopy jen schová (admin, záložka v Platbách, karta a řádek v profilu trenéra, zmínka v tutoriálu). |
 
@@ -294,8 +294,8 @@ okna mají `z-[1150]`, aby byla nad panelem města na mapě Přehledu (`z-[1100]
 dva kroužky ve městě = dvě tlačítka s dnem a časem).
 
 **`src/components/legal/legal-layout.tsx`** drží `LEGAL_ENTITY` (Team VYS s.r.o., IČO 30059496,
-Ruprechtov 198, oddíl C vložka 154077, účet 3730284010/3030) a **`LEGAL_VERSION = '2026-10-06'`**.
-Admin dashboard podle ní počítá, kdo ještě neodsouhlasil nové podmínky.
+Ruprechtov 198, oddíl C vložka 154077, účet 3730284010/3030) a **`LEGAL_VERSION = '2026-12-15'`** (datum textu).
+Kdo ještě neodsouhlasil podmínky, počítá admin podle **`LEGAL_CONSENT_VERSION = '2026-10-06'`** (viz past 9).
 
 ---
 
@@ -373,7 +373,8 @@ Platba je tlačítko bez Stripu, čtečka čipů se simuluje (`demo-nfc.ts`), do
 „Tohle ukázka neumí.“ a do konzole napíše `[ukazka] neznámý požadavek na API`. Podrobnosti: `vys-aplikace/CLAUDE.md`,
 sekce „Ukázkový režim“.
 
-**`lib/legal.ts`:** `LEGAL_BASE_URL = 'https://aplikacevys.cz'`, `LEGAL_VERSION = '2026-10-06'`.
+**`lib/legal.ts`:** `LEGAL_BASE_URL = 'https://aplikacevys.cz'`, `LEGAL_VERSION = '2026-12-15'`,
+`LEGAL_CONSENT_VERSION = '2026-10-06'` (viz past 9).
 
 ---
 
@@ -427,8 +428,11 @@ kartičky. `teamvys_update_nfc_settings()` / `teamvys_update_org_name()` — zá
    + upsert s `ignoreDuplicates`.
 7. **NFC větev ve Stripe webhooku musí zůstat před generickou.**
 8. **Deploy serveru jen z kořene repa.**
-9. **`LEGAL_VERSION` je na dvou místech** — bumpovat obě současně, jinak se rodičům
-   rozsype počítání souhlasů.
+9. **`LEGAL_VERSION` i `LEGAL_CONSENT_VERSION` jsou na dvou místech** (admin `legal-layout.tsx`, appka `lib/legal.ts`) —
+   měnit obě současně. `LEGAL_VERSION` = datum textu, zapisuje se k nové registraci a podpisu. `LEGAL_CONSENT_VERSION` =
+   nejstarší verze, kterou rodič nemusí potvrzovat znovu; kdo má starší, nezaplatí. Zvednout ji jen tehdy, když mají
+   podmínky znovu potvrdit všichni, a až když v telefonech nejsou appky do 1.0.15: ty znají jen `2026-10-06`
+   a porovnávají na přesnou shodu, takže by se web a telefon přetahovaly.
 10. **Nativní buildy zaostávají za webem.** `npm run deploy:web` nasadí web okamžitě,
     ale appka ve storech má pořád starý kód, dokud neproběhne `eas build`.
 11. **`teamvys_org_match(org_id)` vrací pro nepřihlášeného TRUE** (`auth.uid() is null`).
@@ -1005,6 +1009,12 @@ tréninku; trenér uvidí jen svoje, admin všechny a rodič taky svoje“).** N
   Platí i pro starší appky. Bez připojení se odhlásit nejde (server se to nedozví) a appka to od 15. 12. řekne
   (`vys-aplikace/lib/sign-out.ts`); do té doby odhlášení jen předstírala.
 - Prázdné vlákno (založené, bez zprávy) se v seznamech neukazuje.
+- **Doba uchování 12 měsíců** (David schválil 15. 12. 2026, migrace `20261215160000_chat_retention.sql`): Vercel cron
+  `GET /api/cron/chat-retention` (denně 2:30 UTC, klíč `CRON_SECRET`) volá `teamvys_chat_purge_old()`. Smaže zprávy starší
+  než 12 měsíců a soukromé konverzace, kde rok nikdo nenapsal; skupina zůstane, jen bez náhledu. Dobu slibují zásady
+  ochrany osobních údajů (aplikacevys.cz i teamvys.cz) a zpracovatelská smlouva, měnit jen všechno zároveň.
+- **Zrušený účet:** trigger `trg_teamvys_chat_forget_profile` (před smazáním řádku v `app_profiles`) odstraní text i jméno
+  u zpráv ve skupinách. Soukromé konverzace rodiče smaže cizí klíč, konverzace s odešlým trenérem rodiči zůstane.
 
 **Appka** (`vys-aplikace`, nový vzhled 15. 12. 2026, commit `ed40ecec`; David: „ten design chatového prostředí se mi
 nelíbí, ať v chatu není ten bar dole a chybí nenápadná šipka zpět“): `lib/chat-api.ts`, `hooks/use-chat.ts` (sdílený stav
@@ -1095,8 +1105,7 @@ Nový vzhled z 15. 12. (bez spodní lišty, `/chat/…`) i skupiny jsou na webu 
 Starší verze skupinu v seznamu nemá. Otevře ji jen z oznámení, a to ke čtení: ukázala by ji jako konverzaci s jedním
 člověkem a rodič by mohl napsat něco soukromého všem. Server jí proto vrací `canWrite: false` s vysvětlením (`CHAT_GROUP_OLD_APP`).
 
-**Co chybí / na příště:** přílohy a fotky chat neumí; koordinátor v chatu není; staré zprávy se samy nemažou
-(dobu uchování a zmínku v podmínkách a GDPR řeší chat Úřední, nově i to, že jméno rodiče ve skupině vidí ostatní rodiče).
+**Co chybí / na příště:** přílohy a fotky chat neumí; koordinátor v chatu není.
 Videonávod k sekci Chat v adminu je z doby před skupinami.
 
 ## Videonávody k adminu (od 14. 12. 2026)
