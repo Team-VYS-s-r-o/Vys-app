@@ -113,9 +113,8 @@ Na web teamvys.cz se workshop klubu nedostane (`/api/public/products` vrací jen
   `purchaseTerm()` / `lastDayInText()`, appka `lib/workshop-term.ts`, admin `parseProductDateRange()`.
 - **Proběhlý workshop** se rodičům nenabízí (server by nákup stejně odmítl), trenérovi se nepočítá mezi
   volné a v adminu (Trenéři i Docházka) není „neúplný“.
-- **Zápis trenéra** je řádek `coach_sessions` `coach-workshop-<trenér>-<produkt>`. Musí nést `org_id` klubu:
-  sloupec má jako výchozí hodnotu Team VYS (stejně jako dalších zhruba 40 tabulek), takže zápis bez něj
-  databáze trenérovi jiného klubu odmítne.
+- **Zápis trenéra** je řádek `coach_sessions` `coach-workshop-<trenér>-<produkt>`. Klub posílá appka
+  a od migrace `20261215150000` ho databáze doplní i sama (bod 37 v kapitole 6).
 
 #### Stripe tok — pořadí je důležité
 
@@ -602,6 +601,12 @@ kartičky. `teamvys_update_nfc_settings()` / `teamvys_update_org_name()` — zá
     pod zámkem, druhé volání skončí jako `not-found`. Záznam lekce si nepamatuje, ze které permanentky se vstup odečetl,
     a ruční nebo zpětný zápis bez platné permanentky neodečetl nic; funkce to pozná podle času posledního načtení, jinak
     podle počtu zápisů a odečtených vstupů dítěte, a vstup pak nevrací. Kdo co smazal: `nfc_scan_log`, `status = 'removed'`.
+37. **Výchozí `org_id` je klub přihlášeného, ne pevně Team VYS** (migrace `20261215150000_default_org_from_member.sql`).
+    43 tabulek má default `teamvys_default_org_id()` = `app_profiles.org_id` přihlášeného, bez přihlášení Team VYS.
+    Server (service role) tedy u klubu musí `org_id` dál posílat sám. Nové tabulce s `org_id` dát stejný default, ne natvrdo uuid.
+    Sazbu trenéra klubu bere databáze z `organizations.default_coach_hourly_rate` (`teamvys_club_coach_rate`), když zapisuje
+    sám trenér: appka posílá pevných 500 Kč. Pro Team VYS funkce vrací null a sazba se počítá jako dřív. Řádek v `coach_payouts`
+    patří klubu trenéra, i když přepočet spustí server.
 
 ## 7. Deploy — rychlá tabulka
 
