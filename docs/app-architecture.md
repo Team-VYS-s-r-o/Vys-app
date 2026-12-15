@@ -136,8 +136,13 @@ načte a potvrdí (`POST /api/coach/free-lesson/scan` a `…/confirm`). Od té c
 - **QR není přiřazené ke kroužku.** Ukládá se jen místo, které měl trenér při načtení vybrané (`used_location`). Hodnocení proto vidí
   trenér, který QR načetl, a všichni trenéři toho místa (stejná mapa jako chat, `chatCoachPlaceMap`), koordinátor kraje
   s oprávněním `training_ratings` a správce. Trenérům přijde i oznámení (`type: 'free-lesson-rating'`).
-- Čtení: `GET /api/staff/free-lesson-ratings` (rozsah podle role; appka `free-lesson-ratings-panel.tsx` u trenéra i koordinátora,
-  admin Účastníci → Hodnocení prvních lekcí). Správci je přidává i `GET /api/staff/free-lessons?all=1` k dítěti u města.
+- Čtení: jediný endpoint `GET /api/staff/free-lessons`, rozsah podle role. Bez parametru jen děti bez platby (tak to čte appka
+  do verze 1.0.15), s `?all=1` i ty, které potom zaplatily. K dítěti patří body, komentář a kdo QR načetl. Koordinátor bez oprávnění
+  `children_data` nevidí kontakt na rodiče, bez `training_ratings` body a komentář.
+- **Na první straně nikdy není** (David 15. 12. 2026: „nechci, aby to tam křičelo“). Všude je to tlačítko „První lekce N“ a okno:
+  admin Účastníci v řádku města (`FirstLessonsDialog`), koordinátor Kroužky u kroužku, trenér Svěřenci (`components/first-lessons.tsx`).
+  Nahoře děti bez platby s telefonem, pod nimi ostatní, komentář až po klepnutí. Klepnutí na oznámení otevře trenérovi okno samo (`/wards?hodnoceni=1`).
+- Klub ji může vypnout (modul `module_free_lesson`): nové QR nevznikne a appka lístek nenabídne, vydané QR platí dál a jde i ohodnotit.
 - Rodiči server nic nepřipomíná (staré verze appky hodnocení neumí). Připomínku za 2 hodiny po načtení si plánuje sama appka
   (`remindToRateFreeLesson` v `lib/push.ts`), jen v telefonu a od verze 1.0.16.
 - Nemíchat s `training_ratings` (teploměr, trenér hodnotí vlastní trénink a má za to odměnu) ani s `coach_reviews`
@@ -194,7 +199,7 @@ Team VYS nemá v DB žádný `module_*` klíč, takže má všechno zapnuté.
 
 **Moduly klubu (od 12. 12. 2026).** Kód se klubům na míru neupravuje, rozdíly jdou jen přes `organizations.feature_flags`.
 Admin klubu je přepíná v **Nastavení → Moduly klubu** (`aplikacevys.cz/src/components/admin/modules-section.tsx`).
-Ukládá je `PATCH /api/admin/modules`, tělo `{ modules: { coordinators, nfc, chat, childProfile: 'simple'|'rewards'|'game', camps, workshops } }`,
+Ukládá je `PATCH /api/admin/modules`, tělo `{ modules: { coordinators, nfc, chat, freeLesson, childProfile: 'simple'|'rewards'|'game', camps, workshops } }`,
 a server je sloučí do `feature_flags` organizace přihlášeného admina. Změna platí hned, bez deploye.
 **Vypnutí jen schová UI a ztlumí upozornění, data se nemažou ani nemění.** Po zapnutí je všechno ve stejném stavu jako předtím.
 Ověřeno 12. 12. na testovací externí organizaci: všechny dotčené tabulky byly po cyklu vypnout → zapnout shodné, testovací org pak smazána.
@@ -205,12 +210,13 @@ Ověřeno 12. 12. na testovací externí organizaci: všechny dotčené tabulky 
 | Profil dítěte (tři stavy) | `shared_mascots`, `shared_leaderboard`, `shared_game`, `shared_arenas`, `shared_attendance_quest_map` | `childProfileMode()`: **simple** = všech pět vypnuto (Přehled se jménem a dalším tréninkem, Docházka = „Moje tréninky“, bez HUD). **rewards** = maskoti + žebříček (klubíčka, bedny s maskoty bez karet a granulí, žebříček klubíček). **game** = všech pět (souboj, automat, arény, trofeje, kamarádi, Cesta). Záložka Cesta (`rewards.tsx`) jen při `shared_attendance_quest_map`. Sekce Hra v adminu jen v `game`. |
 | NFC kartičky | `module_nfc` | Admin: sekce NFC kartičky. Appka: čip v permanentce, NFC sken u trenéra, záloha za kartičku. Docházka jde jen ručně, QR zůstává pro první lekci a vstupenky. Server: `nfcCardStateForParticipant` vrací `enabled: false`, upomínky kartiček 409, forgot-card a nfc-bonus-entry `sent: false, reason: 'module-off'`. `attendance_coins_nfc_only` platí jen se zapnutým NFC (migrace `20261212203000_module_nfc_manual_attendance.sql`). |
 | Chat s rodiči a trenéry | `module_chat` | Výchozí zapnuto (VYS i nové kluby). Admin: sekce Chat. Appka: tlačítko Zprávy u rodiče a trenéra, obrazovky `/chat`, `/chat/konverzace` a `/chat/nova` (stará `/coach-chat` jen přesměruje). Server: `/api/chat/*` vrací `enabled: false` a psaní 403. Zprávy se mažou po 12 měsících. Popis v sekci „Chat“ na konci. |
+| První lekce zdarma | `module_free_lesson` | Výchozí zapnuto (VYS i nové kluby), chybějící klíč = zapnuto. Server: `GET /api/participant/free-lesson/status` vrací `eligible: false` a aktivace nového QR 409. Už vydaná QR jdou dál ukázat, načíst i ohodnotit. Appka: lístek se neukáže, texty u rodiče a ve skeneru trenéra ji nezmiňují. |
 | Tábory | `trainer_camps` | Prodej a docházka táborů. |
 | Workshopy | `trainer_workshop_registration` | Prodej vstupenek, zápis trenérů a docházka workshopů. Vypnutý modul workshopy jen schová (admin, záložka v Platbách, karta a řádek v profilu trenéra, zmínka v tutoriálu). |
 
 - **Parkourový obsah Team VYS není modul** a zůstává zamčený jen pro VYS: `participant_*`, `trainer_qr_codes`, `trainer_spots`, `trainer_leaderboard_qr_xp`.
-- **Registrace** (aplikacevys.cz `/registrace`) má čtyři kroky: Balíček, Organizace, Moduly, Správce. Krok Moduly klade 4 otázky.
-  Bez odpovědi platí `DEFAULT_NEW_CLUB_MODULES`: koordinátoři a NFC vypnuté, profil `simple`, tábory zapnuté, workshopy vypnuté.
+- **Registrace** (aplikacevys.cz `/registrace`) má čtyři kroky: Balíček, Organizace, Moduly, Správce. Krok Moduly klade 5 otázek.
+  Bez odpovědi platí `DEFAULT_NEW_CLUB_MODULES`: koordinátoři a NFC vypnuté, profil `simple`, tábory, chat a první lekce zdarma zapnuté, workshopy vypnuté.
   Volby jdou přes Stripe metadata `org_modules` do zakládání organizace (`provisionOrganizationFromCheckout`).
 - **Server:** `orgModuleFlag(org, key)` / `orgModuleEnabled(orgId, key)`. Chybějící klíč znamená zapnuto pro VYS a vypnuto pro externí klub.
   `products.region` nesmí být prázdný, proto produkt bez kraje dostane `defaultProductRegion(orgId)`:

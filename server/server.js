@@ -2649,7 +2649,7 @@ const CHILD_PROFILE_FLAGS = {
   rewards: { shared_mascots: true, shared_leaderboard: true, shared_game: false, shared_arenas: false, shared_attendance_quest_map: false },
   game: { shared_mascots: true, shared_leaderboard: true, shared_game: true, shared_arenas: true, shared_attendance_quest_map: true },
 };
-const DEFAULT_NEW_CLUB_MODULES = { coordinators: false, nfc: false, childProfile: 'simple', camps: true, workshops: false, chat: true };
+const DEFAULT_NEW_CLUB_MODULES = { coordinators: false, nfc: false, childProfile: 'simple', camps: true, workshops: false, chat: true, freeLesson: true };
 
 function orgModuleFlag(org, key) {
   const flags = org?.feature_flags && typeof org.feature_flags === 'object' ? org.feature_flags : {};
@@ -2671,7 +2671,7 @@ async function orgModuleEnabled(orgId, key) {
 function parseOrgModulesInput(raw) {
   const source = raw && typeof raw === 'object' ? raw : {};
   const modules = {};
-  for (const key of ['coordinators', 'nfc', 'camps', 'workshops', 'chat']) {
+  for (const key of ['coordinators', 'nfc', 'camps', 'workshops', 'chat', 'freeLesson']) {
     if (typeof source[key] === 'boolean') modules[key] = source[key];
   }
   if (typeof source.childProfile === 'string' && CHILD_PROFILE_FLAGS[source.childProfile]) modules.childProfile = source.childProfile;
@@ -2688,6 +2688,7 @@ function moduleFeatureFlags(modules) {
   if (typeof modules.camps === 'boolean') patch.trainer_camps = modules.camps;
   if (typeof modules.workshops === 'boolean') patch.trainer_workshop_registration = modules.workshops;
   if (typeof modules.chat === 'boolean') patch.module_chat = modules.chat;
+  if (typeof modules.freeLesson === 'boolean') patch.module_free_lesson = modules.freeLesson;
   return patch;
 }
 
@@ -3935,9 +3936,9 @@ app.get('/api/coordinator/training-ratings', asyncRoute(async (request, response
 // Každý účastník má v profilu PRÁVĚ JEDNU první lekci zdarma. Aktivací vznikne
 // QR kód TRIAL-…; trenér ho na tréninku načte, uvidí údaje dítěte a potvrdí
 // příchod — kód tím shoří (active → used, atomicky). Admin, koordinátor i
-// trenér pak vidí seznam „přišli na zkoušku a nezaplatili" — živě proti
-// parent_purchases, takže po zaplacení dítě ze seznamu zmizí samo. Smysl:
-// zavolat rodině, která po první lekci nezaplatila, a zeptat se proč.
+// trenér pak u místa vidí, kdo tam byl poprvé, jestli potom zaplatil (živě proti
+// parent_purchases) a jak lekci ohodnotil. Smysl: zavolat rodině, která po první
+// lekci nezaplatila, a zeptat se proč.
 
 function freeLessonCode() {
   const alphabet = 'ABCDEFGHJKLMNPQRTUVWXYZ23469';
@@ -4053,8 +4054,14 @@ async function notifyCoachesAboutFreeLessonRating(claim, participant) {
   }
 }
 
+// Klub, který první lekci zdarma nechce, ji vypne v adminu (Nastavení → Moduly). Nové QR pak nevznikne a appka
+// lístek nenabídne, už vydané QR platí dál: rodič ho má v ruce. Chybějící klíč = zapnuto, jako u chatu.
+async function freeLessonOffered(participant) {
+  return (await orgFeatureFlags(participant.org_id || VYS_ORG_ID)).module_free_lesson !== false;
+}
+
 // Stav vstupenky bez vedlejších účinků — appka podle něj vstupenku ukáže,
-// nebo schová (využitá / dítě už má zaplaceno), a hlídá potvrzení trenérem.
+// nebo schová (využitá / dítě už má zaplaceno / klub ji nenabízí), a hlídá potvrzení trenérem.
 app.get('/api/participant/free-lesson/status', asyncRoute(async (request, response) => {
   requireServices();
   const actor = await requireAuthenticatedProfile(request);
@@ -4066,6 +4073,10 @@ app.get('/api/participant/free-lesson/status', asyncRoute(async (request, respon
   const claim = await findFreeLessonClaim(participant, identityKey);
   if (claim?.status === 'used') {
     response.json({ claim: { code: claim.code, status: 'used', usedAt: claim.used_at }, eligible: false, rating: freeLessonRatingState(claim) });
+    return;
+  }
+  if (!claim && !(await freeLessonOffered(participant))) {
+    response.json({ claim: null, eligible: false });
     return;
   }
   const paid = await participantHasPaidPurchase(await freeLessonSameChildIds(participant, identityKey));
@@ -4093,6 +4104,7 @@ app.post('/api/participant/free-lesson/claim', asyncRoute(async (request, respon
     return;
   }
 
+  if (!(await freeLessonOffered(participant))) throw httpError('Klub teď první lekci zdarma nenabízí.', 409);
   if (await participantHasPaidPurchase(await freeLessonSameChildIds(participant, identityKey))) {
     throw httpError('První lekce zdarma je pro nové účastníky — tenhle už má zaplacenou permanentku.', 409);
   }
@@ -4224,115 +4236,25 @@ app.post('/api/coach/free-lesson/confirm', asyncRoute(async (request, response) 
   response.json({ ok: true });
 }));
 
-// Seznam „přišli na zkoušku a nezaplatili": admin vše, koordinátor svůj kraj,
-// trenér svoje lokality. Po zaplacení dítě zmizí (živý join na nákupy).
+// Kdo přišel na první lekci zdarma: správce všechny, koordinátor svůj kraj, trenér ty, které načetl, a všechny z míst,
+// kde učí. Bez parametru jen ti, kdo zatím nezaplatili (tak to čte appka do verze 1.0.15), s `?all=1` i zaplacení.
+// Zaplaceno se počítá živě z nákupů. K lekci patří i hodnocení od rodiče (body, komentář) a kdo QR načetl.
 app.get('/api/staff/free-lessons', asyncRoute(async (request, response) => {
-  requireServices();
-  const actor = await requireStaff(request, { coordinator: true });
-
-  let orgId = actor.org_id || VYS_ORG_ID;
-  let placesFilter = null;
-  let contactsVisible = true; // koordinátor bez oprávnění „údaje dětí" vidí jen jméno
-  if (actor.role === 'coordinator') {
-    const coordinator = await requireCoordinator(request);
-    orgId = coordinator.orgId;
-    placesFilter = await coordinatorRegionPlaces(coordinator);
-    contactsVisible = coordinator.permissions.children_data;
-  } else if (actor.role === 'coach') {
-    const { data: coachSessions } = await supabase
-      .from('coach_sessions').select('city,venue').eq('coach_id', actor.id);
-    placesFilter = new Set((coachSessions || []).map((row) => `${row.city} · ${row.venue}`));
-  } else if (actor.role === 'admin') {
-    orgId = await adminOrgId(actor);
-  }
-
-  const { data: claims, error } = await supabase
-    .from('free_lesson_claims')
-    .select('id,code,status,participant_id,created_at,used_at,used_location,used_by_coach_id,rating,rating_comment')
-    .eq('org_id', orgId)
-    .eq('status', 'used')
-    .order('used_at', { ascending: false })
-    .limit(200);
-  if (error) throw error;
-
-  const participantIds = (claims || []).map((claim) => claim.participant_id);
-  if (participantIds.length === 0) { response.json({ freeLessons: [] }); return; }
-
-  const { data: participants } = await supabase
-    .from('participants')
-    .select('id,first_name,last_name,date_of_birth,parent_phone,parent_name,parent_profile_id')
-    .in('id', participantIds);
-  // Dítě mohlo přijít na zkoušku pod jedním záznamem a zaplatit pod druhým
-  // (rodič ho přidal znovu) — zaplaceno se proto hledá přes všechny jeho záznamy.
-  const keyByParticipant = new Map((participants || []).map((row) => [row.id, freeLessonIdentityKey(row)]));
-  const lastNames = Array.from(new Set((participants || []).map((row) => String(row.last_name || '').trim()).filter(Boolean)));
-  const { data: sameNameRows } = lastNames.length > 0
-    ? await supabase.from('participants').select('id,first_name,last_name,date_of_birth').eq('org_id', orgId).in('last_name', lastNames)
-    : { data: [] };
-  const idsByKey = new Map();
-  for (const row of sameNameRows || []) {
-    const key = freeLessonIdentityKey(row);
-    if (!key) continue;
-    idsByKey.set(key, [...(idsByKey.get(key) || []), row.id]);
-  }
-  const relatedIds = (participantId) => {
-    const key = keyByParticipant.get(participantId);
-    return Array.from(new Set([participantId, ...((key && idsByKey.get(key)) || [])]));
-  };
-  const purchaseIds = Array.from(new Set(participantIds.flatMap(relatedIds)));
-  const { data: paid } = await supabase
-    .from('parent_purchases').select('participant_id').in('participant_id', purchaseIds).in('status', ['Zaplaceno', 'Placeno']).neq('type', 'Workshop');
-  const paidPurchaseIds = new Set((paid || []).map((row) => row.participant_id));
-  const paidIds = new Set(participantIds.filter((participantId) => relatedIds(participantId).some((id) => paidPurchaseIds.has(id))));
-  const parentIds = Array.from(new Set((participants || []).map((row) => row.parent_profile_id).filter(Boolean)));
-  const { data: parents } = parentIds.length > 0
-    ? await supabase.from('app_profiles').select('id,email,name').in('id', parentIds)
-    : { data: [] };
-  const parentById = new Map((parents || []).map((row) => [String(row.id), row]));
-  const participantById = new Map((participants || []).map((row) => [row.id, row]));
-
-  // Admin si může vyžádat i děti, které po zkoušce zaplatily (?all=1) — přehled „kdo kde byl poprvé" po městech.
-  const includePaid = actor.role === 'admin' && String(request.query.all || '') === '1';
-  const freeLessons = (claims || [])
-    .filter((claim) => includePaid || !paidIds.has(claim.participant_id))
-    // Lekci bez zapsaného místa koordinátor nedostane: nejde poznat, jestli je z jeho kraje.
-    .filter((claim) => !placesFilter || (claim.used_location ? placesFilter.has(claim.used_location) : actor.role !== 'coordinator'))
-    .map((claim) => {
-      const participant = participantById.get(claim.participant_id);
-      const parent = participant?.parent_profile_id ? parentById.get(String(participant.parent_profile_id)) : null;
-      return {
-        id: claim.id,
-        participantId: claim.participant_id,
-        name: participant ? `${participant.first_name || ''} ${participant.last_name || ''}`.trim() : 'Neznámé dítě',
-        dateOfBirth: (contactsVisible && participant?.date_of_birth) || null,
-        parentName: (contactsVisible && (participant?.parent_name || parent?.name)) || null,
-        parentPhone: (contactsVisible && participant?.parent_phone) || null,
-        parentEmail: (contactsVisible && parent?.email) || null,
-        usedAt: claim.used_at,
-        usedLocation: claim.used_location,
-        paid: paidIds.has(claim.participant_id),
-        // Trenér a koordinátor mají hodnocení zvlášť (/api/staff/free-lesson-ratings), i od dětí, které už zaplatily.
-        ...(actor.role === 'admin' ? { rating: claim.rating, ratingComment: claim.rating_comment } : {}),
-      };
-    });
-
-  response.json({ freeLessons });
-}));
-
-// Hodnocení prvních lekcí: správce všechna, koordinátor ze svého kraje (oprávnění training_ratings), trenér ta, která
-// načetl, a všechna z míst, kde učí. Zůstávají i po zaplacení, seznam „přišli a nezaplatili“ výš by je ztratil.
-app.get('/api/staff/free-lesson-ratings', asyncRoute(async (request, response) => {
   requireServices();
   const actor = await requireStaff(request, { coordinator: true });
 
   let orgId;
   let visible = () => true;
+  let contactsVisible = true; // koordinátor bez oprávnění „údaje dětí" vidí jen jméno
+  let ratingsVisible = true; // a bez oprávnění „hodnocení tréninků" nevidí body ani komentář
   if (actor.role === 'admin') {
     orgId = await adminOrgId(actor);
   } else if (actor.role === 'coordinator') {
     const coordinator = await requireCoordinator(request);
-    if (coordinator.permissions.training_ratings === false) { response.json({ ratings: [] }); return; }
     orgId = coordinator.orgId;
+    contactsVisible = coordinator.permissions.children_data;
+    ratingsVisible = coordinator.permissions.training_ratings;
+    // Lekci bez zapsaného místa koordinátor nedostane: nejde poznat, jestli je z jeho kraje.
     const regionPlaces = await coordinatorRegionPlaces(coordinator);
     visible = (claim) => regionPlaces.has(claim.used_location);
   } else {
@@ -4345,31 +4267,60 @@ app.get('/api/staff/free-lesson-ratings', asyncRoute(async (request, response) =
 
   const { data, error } = await supabase
     .from('free_lesson_claims')
-    .select('id,participant_id,used_at,used_location,used_by_coach_id,rating,rating_comment,rated_at')
+    .select('id,participant_id,used_at,used_location,used_by_coach_id,rating,rating_comment')
     .eq('org_id', orgId)
-    .not('rating', 'is', null)
-    .order('rated_at', { ascending: false })
+    .eq('status', 'used')
+    .order('used_at', { ascending: false })
     .limit(300);
   if (error) throw error;
   const claims = (data || []).filter(visible);
-  const [children, coaches] = await Promise.all([
-    chatSelectIn('participants', 'id,first_name,last_name', 'id', claims.map((claim) => claim.participant_id)),
+  if (claims.length === 0) { response.json({ freeLessons: [] }); return; }
+
+  const participants = await chatSelectIn('participants', 'id,first_name,last_name,date_of_birth,parent_phone,parent_name,parent_profile_id', 'id', claims.map((claim) => claim.participant_id));
+  const participantById = new Map(participants.map((row) => [row.id, row]));
+  // Dítě mohlo přijít na zkoušku pod jedním záznamem a zaplatit pod druhým
+  // (rodič ho přidal znovu) — zaplaceno se proto hledá přes všechny jeho záznamy.
+  const sameNameRows = await chatSelectIn('participants', 'id,first_name,last_name,date_of_birth', 'last_name', participants.map((row) => String(row.last_name || '').trim()), (query) => query.eq('org_id', orgId));
+  const idsByKey = new Map();
+  for (const row of sameNameRows) {
+    const key = freeLessonIdentityKey(row);
+    if (key) idsByKey.set(key, [...(idsByKey.get(key) || []), row.id]);
+  }
+  const relatedIds = (participantId) => [participantId, ...(idsByKey.get(freeLessonIdentityKey(participantById.get(participantId))) || [])];
+  const [paidRows, parents, coaches] = await Promise.all([
+    chatSelectIn('parent_purchases', 'participant_id', 'participant_id', claims.flatMap((claim) => relatedIds(claim.participant_id)), (query) => query.in('status', ['Zaplaceno', 'Placeno']).neq('type', 'Workshop')),
+    chatSelectIn('app_profiles', 'id,email,name', 'id', participants.map((row) => row.parent_profile_id)),
     chatSelectIn('app_profiles', 'id,name', 'id', claims.map((claim) => claim.used_by_coach_id)),
   ]);
-  const childNames = new Map(children.map((row) => [row.id, chatChildName(row)]));
+  const paidIds = new Set(paidRows.map((row) => row.participant_id));
+  const parentById = new Map(parents.map((row) => [row.id, row]));
   const coachNames = new Map(coaches.map((row) => [row.id, row.name]));
-  response.json({
-    ratings: claims.map((claim) => ({
-      id: claim.id,
-      name: childNames.get(claim.participant_id) || 'Odebrané dítě',
-      place: claim.used_location,
-      usedAt: claim.used_at,
-      ratedAt: claim.rated_at,
-      rating: claim.rating,
-      comment: claim.rating_comment,
-      coachName: coachNames.get(claim.used_by_coach_id) || null,
-    })),
-  });
+
+  const includePaid = String(request.query.all || '') === '1';
+  const freeLessons = claims
+    .map((claim) => {
+      const participant = participantById.get(claim.participant_id);
+      const parent = parentById.get(participant?.parent_profile_id);
+      return {
+        id: claim.id,
+        participantId: claim.participant_id,
+        name: participant ? chatChildName(participant) : 'Odebrané dítě',
+        dateOfBirth: (contactsVisible && participant?.date_of_birth) || null,
+        parentName: (contactsVisible && (participant?.parent_name || parent?.name)) || null,
+        parentPhone: (contactsVisible && participant?.parent_phone) || null,
+        parentEmail: (contactsVisible && parent?.email) || null,
+        usedAt: claim.used_at,
+        usedLocation: claim.used_location,
+        paid: relatedIds(claim.participant_id).some((id) => paidIds.has(id)),
+        rating: (ratingsVisible && claim.rating) || null,
+        ratingComment: (ratingsVisible && claim.rating_comment) || null,
+        // Trenér u lekcí, které načetl, vlastní jméno číst nepotřebuje.
+        coachName: (!(actor.role === 'coach' && claim.used_by_coach_id === actor.id) && coachNames.get(claim.used_by_coach_id)) || null,
+      };
+    })
+    .filter((row) => includePaid || !row.paid);
+
+  response.json({ freeLessons });
 }));
 
 // ── Přihlášení přes Google / Apple: ochrana před druhým, prázdným účtem ─────
@@ -13315,7 +13266,7 @@ app.patch('/api/admin/feature-flags', asyncRoute(async (request, response) => {
 }));
 
 // Moduly klubu (admin → Nastavení → Moduly): koordinátoři a kraje, profil dítěte
-// (jednoduchý / herní / herní + hra), NFC kartičky, tábory, workshopy. Vypnutí
+// (jednoduchý / herní / herní + hra), NFC kartičky, tábory, workshopy, chat, první lekce zdarma. Vypnutí
 // jen schová UI v adminu i v appce, data v DB zůstávají a po zapnutí se vrátí.
 // Projeví se hned, bez deploye (admin i appka čtou feature_flags za běhu).
 app.patch('/api/admin/modules', asyncRoute(async (request, response) => {

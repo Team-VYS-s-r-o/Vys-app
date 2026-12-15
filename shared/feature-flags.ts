@@ -49,7 +49,10 @@ export type FeatureFlagKey =
   | 'module_nfc'
   // Chat: rodič ↔ trenér svého dítěte a rodič ↔ podpora klubu. Zapnutý všem,
   // klub si ho může vypnout (zprávy se nemažou, jen se schovají).
-  | 'module_chat';
+  | 'module_chat'
+  // První lekce zdarma: nové dítě dostane v appce lístek s QR. Zapnutá všem;
+  // vypnutí znamená, že nové QR nevzniknou, už vydaná platí dál.
+  | 'module_free_lesson';
 
 export type FeatureFlags = Record<FeatureFlagKey, boolean> & { org_type: OrgType };
 
@@ -81,6 +84,7 @@ export const VYS_FEATURE_FLAGS: FeatureFlags = {
   module_coordinators: true,
   module_nfc: true,
   module_chat: true,
+  module_free_lesson: true,
 };
 
 export const EXTERNAL_FEATURE_FLAGS: FeatureFlags = {
@@ -113,6 +117,7 @@ export const EXTERNAL_FEATURE_FLAGS: FeatureFlags = {
   module_coordinators: false,
   module_nfc: false,
   module_chat: true,
+  module_free_lesson: true,
 };
 
 /** Parse a raw feature_flags jsonb value; unknown/missing keys fall back to org-type defaults. */
@@ -169,6 +174,7 @@ export type OrgModules = {
   camps: boolean;
   workshops: boolean;
   chat: boolean;
+  freeLesson: boolean;
 };
 
 export type OrgModuleKey = keyof OrgModules;
@@ -181,6 +187,7 @@ export const DEFAULT_NEW_CLUB_MODULES: OrgModules = {
   camps: true,
   workshops: false,
   chat: true,
+  freeLesson: true,
 };
 
 export function orgModules(flags: FeatureFlags): OrgModules {
@@ -191,6 +198,7 @@ export function orgModules(flags: FeatureFlags): OrgModules {
     camps: flags.trainer_camps,
     workshops: flags.trainer_workshop_registration,
     chat: flags.module_chat,
+    freeLesson: flags.module_free_lesson,
   };
 }
 
@@ -207,5 +215,6 @@ export function moduleFeatureFlags(modules: Partial<OrgModules>): Partial<Record
   if (typeof modules.camps === 'boolean') patch.trainer_camps = modules.camps;
   if (typeof modules.workshops === 'boolean') patch.trainer_workshop_registration = modules.workshops;
   if (typeof modules.chat === 'boolean') patch.module_chat = modules.chat;
+  if (typeof modules.freeLesson === 'boolean') patch.module_free_lesson = modules.freeLesson;
   return patch;
 }
