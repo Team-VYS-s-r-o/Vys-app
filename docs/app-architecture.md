@@ -1021,11 +1021,13 @@ Funguje i v ukázkovém adminu.
 - Tlačítko a okno: `aplikacevys.cz/src/components/admin/guide-video.tsx` (`GuideVideoButton` v `AdminHeader`).
   Ovládání je vlastní a leží **pod** videem, protože to z prohlížeče zakrývalo titulky.
 - Seznam videí podle sekcí: `aplikacevys.cz/src/lib/guide-videos.ts` (`GUIDE_VIDEOS`). Sekce bez záznamu tlačítko
-  nemá. Sekce smí mít víc videí (Nastavení: platby, e-maily, moduly) – v okně se přepínají. `clubOnly: true` =
-  video vidí jen cizí kluby (Platby kartou a E-maily klubu, Team VYS je v adminu nemá).
+  nemá. Sekce smí mít víc videí (Nastavení: platby, výplaty trenérům, e-maily, moduly) – v okně se přepínají.
+  `clubOnly: true` = video vidí jen cizí kluby (Platby kartou, Výplaty trenérům a E-maily klubu, Team VYS ty karty
+  v adminu nemá). Napojení Stripu od začátku do konce = Platby kartou → Výplaty trenérům → Výplaty; prostřední
+  video je proto i v sekci Výplaty („Jak výplaty zapnout").
 - Video má každá sekce kromě Hlasování (jen Team VYS): Přehled, Docházka, Statistiky, Registr, Zprávy, Chat,
   Účastníci, Trenéři, Koordinátoři, Produkty, Dokumenty, Finance, Výplaty, Faktury, Nadace, Hra, NFC kartičky
-  a Nastavení (Platby kartou, E-maily klubu, Moduly). Hotovo 15. 12. 2026.
+  a Nastavení (Platby kartou, Výplaty trenérům, E-maily klubu, Moduly). Hotovo 15. 12. 2026.
 - Soubory: Supabase Storage, veřejný bucket `admin-navody`, `<klíč>-v<verze>.mp4` + `.jpg` (náhled). Verze je
   v názvu, mezipaměť na rok. **Ne** v `public/` adminu: šlo by to přes Vercel a do jeho limitů přenosu.
 - Výroba: `aplikacevys.cz/scripts/admin-navody/` (postup v `README.md` tamtéž). Hlas z Higgsfieldu (Harrison,
@@ -1037,7 +1039,8 @@ Funguje i v ukázkovém adminu.
 - Ukázkový admin má kvůli videům i stavy, které jinde nejsou: trenéra čekajícího na schválení (Matěj Urban,
   `approval_status: 'pending'`) a vymyšlená čísla účtů trenérů, která schválně neprojdou kontrolou banky (mod 11).
   Scénář si může ukázku přepnout ve `setup(ctx)`: video Plateb kartou nastaví localStorage `vys-ukazka-platby` =
-  `nezapnuto` (`demo-fetch.ts`), aby šlo ukázat zapínání plateb od začátku.
+  `nezapnuto` (`demo-fetch.ts`), aby šlo ukázat zapínání plateb od začátku. Video Výplaty trenérům zachytí odpověď
+  `/api/orgs/payout-stripe` přímo ve scénáři a projde kartou od klíče po rezervu; na server ani do Stripu nic nejde.
 - Titulky jsou dole; věta s `top: true` je má nahoře (Chat celý, protože okno chatu sahá k dolnímu okraji
   a pole pro zprávu by zakryly).
 - **Past:** natáčí se jen nad ukázkovým adminem (cookie `vys_admin_ukazka=1`). Videa vidí i cizí kluby, skutečné
