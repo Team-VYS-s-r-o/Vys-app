@@ -57,7 +57,9 @@ docs/          dokumentace (tenhle soubor, nfc-karticka-zaloha.md)
 | `requireAuthenticatedProfile()` | kohokoliv přihlášeného (Supabase `getUser(token)`) |
 | `requireAdmin()` | `app_profiles.role = 'admin'` |
 | `requireParentOrAdmin()` | admin, parent, participant |
-| `requireStaff()` | coach **se schváleným** `coach_profiles.approval_status` |
+| `requireStaff()` | admin, coach **se schváleným** `coach_profiles.approval_status` |
+| `requireStaff(request, { coordinator: true })` | navíc koordinátor; jen tam, kde si endpoint hned potom ohlídá kraj přes `requireCoordinator()` a `coordinatorRegionPlaces()` (zpětný zápis docházky dítěte, děti po zkoušce bez platby) |
+| `requireCoordinator()` | koordinátor s přiřazeným krajem a zapnutým modulem Koordinátoři; vrací `region` a `permissions` |
 | `requireSuperAdminUser()` | admin, jehož e-mail = `SUPER_ADMIN_EMAIL` |
 | `adminOrgId()` | vrátí `app_profiles.org_id`, fallback `VYS_ORG_ID` |
 

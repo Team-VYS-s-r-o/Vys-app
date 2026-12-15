@@ -905,9 +905,12 @@ function assertCheckoutSessionAccessible(actor, session) {
   }
 }
 
-async function requireStaff(request) {
+// `coordinator: true` pustí i koordinátora. Jen pro endpointy, které si jeho kraj
+// hlídají samy přes `requireCoordinator`; trenérské věci mu zůstávají zavřené.
+async function requireStaff(request, { coordinator = false } = {}) {
   const profile = await requireAuthenticatedProfile(request);
   if (profile.role === 'admin') return profile;
+  if (coordinator && profile.role === 'coordinator') return profile;
   if (profile.role !== 'coach') throw httpError('Tahle operace je pouze pro tým Team VYS.', 403);
 
   const { data: coach, error } = await supabase
@@ -4014,16 +4017,16 @@ app.post('/api/coach/free-lesson/confirm', asyncRoute(async (request, response) 
 // trenér svoje lokality. Po zaplacení dítě zmizí (živý join na nákupy).
 app.get('/api/staff/free-lessons', asyncRoute(async (request, response) => {
   requireServices();
-  const actor = await requireStaff(request);
+  const actor = await requireStaff(request, { coordinator: true });
 
   let orgId = actor.org_id || VYS_ORG_ID;
   let placesFilter = null;
+  let contactsVisible = true; // koordinátor bez oprávnění „údaje dětí" vidí jen jméno
   if (actor.role === 'coordinator') {
     const coordinator = await requireCoordinator(request);
     orgId = coordinator.orgId;
-    const { data: regionProducts } = await supabase
-      .from('products').select('place').eq('org_id', orgId).eq('region', coordinator.region);
-    placesFilter = new Set((regionProducts || []).map((row) => row.place).filter(Boolean));
+    placesFilter = await coordinatorRegionPlaces(coordinator);
+    contactsVisible = coordinator.permissions.children_data;
   } else if (actor.role === 'coach') {
     const { data: coachSessions } = await supabase
       .from('coach_sessions').select('city,venue').eq('coach_id', actor.id);
@@ -4081,7 +4084,8 @@ app.get('/api/staff/free-lessons', asyncRoute(async (request, response) => {
   const includePaid = actor.role === 'admin' && String(request.query.all || '') === '1';
   const freeLessons = (claims || [])
     .filter((claim) => includePaid || !paidIds.has(claim.participant_id))
-    .filter((claim) => !placesFilter || !claim.used_location || placesFilter.has(claim.used_location))
+    // Lekci bez zapsaného místa koordinátor nedostane: nejde poznat, jestli je z jeho kraje.
+    .filter((claim) => !placesFilter || (claim.used_location ? placesFilter.has(claim.used_location) : actor.role !== 'coordinator'))
     .map((claim) => {
       const participant = participantById.get(claim.participant_id);
       const parent = participant?.parent_profile_id ? parentById.get(String(participant.parent_profile_id)) : null;
@@ -4089,10 +4093,10 @@ app.get('/api/staff/free-lessons', asyncRoute(async (request, response) => {
         id: claim.id,
         participantId: claim.participant_id,
         name: participant ? `${participant.first_name || ''} ${participant.last_name || ''}`.trim() : 'Neznámé dítě',
-        dateOfBirth: participant?.date_of_birth || null,
-        parentName: participant?.parent_name || parent?.name || null,
-        parentPhone: participant?.parent_phone || null,
-        parentEmail: parent?.email || null,
+        dateOfBirth: (contactsVisible && participant?.date_of_birth) || null,
+        parentName: (contactsVisible && (participant?.parent_name || parent?.name)) || null,
+        parentPhone: (contactsVisible && participant?.parent_phone) || null,
+        parentEmail: (contactsVisible && parent?.email) || null,
         usedAt: claim.used_at,
         usedLocation: claim.used_location,
         paid: paidIds.has(claim.participant_id),
@@ -4298,8 +4302,9 @@ app.post('/api/account/switch-to-parent', asyncRoute(async (request, response) =
 // Dítě přišlo na trénink, ale nikdo ho nezapsal (zapomenutá kartička, vybitý
 // telefon, trenér zapomněl). Admin — a koordinátor, pokud mu to admin povolí
 // oprávněním `backdated_child_attendance` — může docházku doplnit zpětně
-// k danému datu. Logika kopíruje `teamvys_record_manual_attendance`, jen
-// s vybraným dnem místo dneška a s dítětem vybraným podle id.
+// k danému datu. Koordinátor jen dětem a na místa ze svého kraje.
+// Logika kopíruje `teamvys_record_manual_attendance`, jen s vybraným dnem
+// místo dneška a s dítětem vybraným podle id.
 
 function czechDayText(isoDay) {
   const [year, month, day] = isoDay.split('-');
@@ -4318,9 +4323,10 @@ function locationSlug(place) {
 
 app.post('/api/staff/child-attendance/backdated', asyncRoute(async (request, response) => {
   requireServices();
-  const actor = await requireStaff(request);
+  const actor = await requireStaff(request, { coordinator: true });
 
   let actorOrgId = null;
+  let regionPlaces = null; // koordinátor jen svůj kraj, admin kdekoli
   if (actor.role === 'admin') {
     actorOrgId = await adminOrgId(actor);
   } else if (actor.role === 'coordinator') {
@@ -4329,6 +4335,7 @@ app.post('/api/staff/child-attendance/backdated', asyncRoute(async (request, res
       throw httpError('Zpětné zapisování docházky ti admin vypnul.', 403);
     }
     actorOrgId = coordinator.orgId;
+    regionPlaces = await coordinatorRegionPlaces(coordinator);
   } else {
     throw httpError('Zpětně zapisovat docházku může jen admin nebo koordinátor.', 403);
   }
@@ -4337,6 +4344,7 @@ app.post('/api/staff/child-attendance/backdated', asyncRoute(async (request, res
   const location = requiredString(request.body.location, 'lokalita');
   const isoDay = requiredString(request.body.date, 'datum');
   if (!/^\d{4}-\d{2}-\d{2}$/.test(isoDay)) throw httpError('Datum musí být ve tvaru YYYY-MM-DD.', 400);
+  if (regionPlaces && !regionPlaces.has(location)) throw httpError('Tohle místo nepatří do tvého kraje.', 403);
 
   const today = todayIsoDate();
   if (isoDay > today) throw httpError('Docházku nejde zapsat dopředu — vyber dnešek nebo starší den.', 400);
@@ -4364,6 +4372,9 @@ app.post('/api/staff/child-attendance/backdated', asyncRoute(async (request, res
     participant.active_course,
     ...(Array.isArray(participant.extra_courses) ? participant.extra_courses : []),
   ].filter(Boolean)));
+  if (regionPlaces && !childLocations.some((place) => regionPlaces.has(place))) {
+    throw httpError('Tohle dítě nepatří do tvého kraje.', 403);
+  }
   const { data: scheduleRows, error: scheduleError } = await supabase
     .from('products')
     .select('place,primary_meta')
@@ -4403,7 +4414,7 @@ app.post('/api/staff/child-attendance/backdated', asyncRoute(async (request, res
       .eq('id', participant.id);
   }
 
-  const attendee = { name: childName, time: '—', method: 'Zpětně adminem' };
+  const attendee = { name: childName, time: '—', method: actor.role === 'coordinator' ? 'Zpětně koordinátorem' : 'Zpětně adminem' };
   const row = (existing || []).find((item) => item.id === recordId);
   const attendees = Array.isArray(row?.attendees)
     ? [...row.attendees.filter((item) => item?.name !== childName), attendee]
@@ -10846,6 +10857,17 @@ async function requireCoordinator(request) {
     throw httpError('Koordinátoři jsou v tomhle klubu vypnutí. Zapne je admin v Nastavení → Moduly.', 403);
   }
   return { ...profile, orgId: data.org_id || VYS_ORG_ID, region: data.region, percent: data.percent ?? 30, permissions: normalizeCoordinatorPermissions(data.permissions) };
+}
+
+// Místa v kraji koordinátora podle krajských produktů — stejně jako v jeho přehledu.
+async function coordinatorRegionPlaces(coordinator) {
+  const { data, error } = await supabase
+    .from('products')
+    .select('place')
+    .eq('org_id', coordinator.orgId)
+    .eq('region', coordinator.region);
+  if (error) throw error;
+  return new Set((data || []).map((row) => row.place).filter(Boolean));
 }
 
 // Per-koordinátorská oprávnění (nastavuje admin): jiné organizace nemusí chtít,
