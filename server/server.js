@@ -16989,8 +16989,10 @@ async function chatListExtras(conversations, actor) {
 // pokaždé znovu; tabulka chat_group_members drží jen nepřečtené, ztlumení a práva pro živé doručení.
 // Píšou všichni. Nový člen vidí i starší zprávy, kdo odejde, ztratí přístup.
 // Appka 1.0.14 skupiny nezná. Novější si o ně říká `?groups=1`; bez něj nejsou v seznamu ani v kuličce a ve vlákně
-// otevřeném z oznámení stojí jméno odesílatele přímo v textu zprávy.
+// otevřeném z oznámení stojí jméno odesílatele přímo v textu zprávy. Psát se z ní do skupiny nedá: pod názvem místa
+// ukazuje „Trenér“, takže by si rodič myslel, že ho čte jen trenér.
 const chatWantsGroups = (request) => request.query.groups === '1';
+const CHAT_GROUP_OLD_APP = 'Tohle čtou všichni rodiče a trenéři z tohohle místa. Psát sem můžeš na app.aplikacevys.cz, po další aktualizaci i tady v aplikaci.';
 
 // „Vyškov · ZŠ Purkyňova“ → „Vyškov, ZŠ Purkyňova“. Město se neopakuje, když ho má v názvu už škola
 // (stejně místa píše appka, placeLines v lib/chat-format.ts).
@@ -17536,19 +17538,20 @@ app.get('/api/chat/conversations/:id', asyncRoute(async (request, response) => {
   if (error) throw error;
 
   if (group) {
+    const knowsGroups = chatWantsGroups(request);
     const { data: member, error: memberError } = await supabase.from('chat_group_members').select('unread,muted').eq('conversation_id', conversation.id).eq('profile_id', actor.id).maybeSingle();
     if (memberError) throw memberError;
     const [context, writeState, messages] = await Promise.all([
       chatGroupContext(conversation, actor, group, member),
       chatWriteState(conversation, actor, group),
-      chatGroupMessages((messageRows || []).reverse(), actor, conversation, group, chatWantsGroups(request)),
+      chatGroupMessages((messageRows || []).reverse(), actor, conversation, group, knowsGroups),
     ]);
     if (request.query.peek !== '1' && member?.unread !== 0) await chatMarkRead(conversation, actor);
     response.json({
       conversation: chatPublicGroup(conversation, actor, group, { ...member, unread: 0 }),
       context,
-      canWrite: writeState.canWrite,
-      readOnlyReason: writeState.reason,
+      canWrite: writeState.canWrite && knowsGroups,
+      readOnlyReason: writeState.canWrite && !knowsGroups ? CHAT_GROUP_OLD_APP : writeState.reason,
       messages,
     });
     return;
