@@ -558,6 +558,21 @@ kartičky. `teamvys_update_nfc_settings()` / `teamvys_update_org_name()` — zá
     **nikdy `teamvys_app_role() = 'coach'`** — to splní i neschválený. Takhle byly otevřené `coach_live_locations`,
     `training_spots` (zápis), `coach_training_game*` a hlavně `nfc_scan_log` (deník přiložených čipů se jmény dětí četl
     kdokoli přihlášený). Deník dnes jen zapisuje skener trenéra, číst ho jde jen přes SQL.
+35. **Funkce `SECURITY DEFINER` obchází RLS, oprávnění si musí zkontrolovat sama** (migrace
+    `20261215110000_staff_functions_guarded.sql`). Supabase dává `EXECUTE` na každou novou funkci v `public` i roli `anon`,
+    tedy komukoli s veřejným klíčem appky. Do 15. 12. 2026 tak šlo bez přihlášení zapsat dítěti docházku a odepsat vstup
+    (`teamvys_scan_digital_pass`, `teamvys_record_manual_attendance`), přečíst hodiny a sazbu trenéra
+    (`teamvys_recalculate_coach_payout`) a stáhnout jména všech dětí (`teamvys_klubicka_leaderboard`, limit určoval volající).
+    Podle `pg_stat_statements` (od 10. 9.) to nikdo cizí neudělal. U každé nové funkce:
+    - `revoke execute … from public, anon`, a když ji volají jen triggery, i `from authenticated`;
+    - na začátku `if auth.uid() is not null and not public.teamvys_is_staff() then raise … '42501'` (bez JWT pak dosáhne
+      jen server a SQL); u seznamů jen klub volajícího a pevný strop počtu řádků;
+    - **NULL v podmínce kontrolu přeskočí** (`NULL <> 'admin'` ani `not NULL` neplatí). Proto `teamvys_app_role()` vrací
+      u člověka bez profilu `''`, nikdy NULL. Na tom stojí i `teamvys_is_staff()`.
+    Co smí spustit nepřihlášený: `select proname from pg_proc where pronamespace = 'public'::regnamespace and prosecdef
+    and has_function_privilege('anon', oid, 'execute');` — vedle triggerů jen pomocné `teamvys_is_*`, `teamvys_app_role`,
+    `teamvys_org_match`, `teamvys_actor_in_org`, `teamvys_user_org_ids`, `teamvys_klubicka_my_rank`,
+    `teamvys_public_organizations` (výběr klubu při registraci) a `teamvys_claim_qr_trick` (sama vrátí `not-authenticated`).
 
 ## 7. Deploy — rychlá tabulka
 
