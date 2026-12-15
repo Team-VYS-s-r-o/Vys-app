@@ -545,10 +545,19 @@ kartičky. `teamvys_update_nfc_settings()` / `teamvys_update_org_name()` — zá
       `coach_profiles.approval_status` a řádek v `coordinator_profiles`. **Nová oprávnění proto nikdy nevázat jen na
       `app_profiles.role`** u těchhle dvou rolí. Na serveru to hlídá `requireCoach` / `requireStaff` (schválený trenér)
       a `requireCoordinator` (přiřazený kraj), v DB `teamvys_is_approved_coach()` a `teamvys_is_assigned_coordinator()`
-      (od 14. 12. 2026 ji používá `teamvys_set_nfc_card_status`; do té doby stačila samozvaná role).
+      (od 14. 12. 2026 ji používá `teamvys_set_nfc_card_status`; do té doby stačila samozvaná role). Schválení
+      trenéra viz bod 34.
     Potvrzení e-mailu je v Supabase vypnuté (`mailer_autoconfirm: true`), takže e-mail u účtu není důkaz, že ho člověk
     vlastní: pozvánku na ještě nezaregistrovaný e-mail získá ten, kdo se s ním zaregistruje první. Zkouška triggeru
     bez dat na produkci: `do $$ … insert into auth.users … raise exception … $$` (výjimka vše vrátí zpět).
+34. **Trenér je trenérem až po schválení, i pro databázi** (migrace `20261215100000_coach_only_after_approval.sql`).
+    Stav schválení v `coach_profiles` hlídal trigger jen při `UPDATE`. Kdo si účet založil mimo appku, mohl vložit vlastní
+    řádek rovnou s `approval_status: 'approved'` a viděl děti, docházku i dokumenty. Zneužití v datech není (všech
+    18 schválených trenérů schválil admin). Teď vlastní `INSERT` vždy skončí jako `pending`; schválený rovnou smí vzniknout
+    jen od admina, ze serveru nebo ze SQL. V RLS pro trenéry proto vždy `teamvys_is_staff()` (admin nebo schválený trenér),
+    **nikdy `teamvys_app_role() = 'coach'`** — to splní i neschválený. Takhle byly otevřené `coach_live_locations`,
+    `training_spots` (zápis), `coach_training_game*` a hlavně `nfc_scan_log` (deník přiložených čipů se jmény dětí četl
+    kdokoli přihlášený). Deník dnes jen zapisuje skener trenéra, číst ho jde jen přes SQL.
 
 ## 7. Deploy — rychlá tabulka
 
@@ -907,7 +916,12 @@ nepřečtených a chat se otevře na té, kde něco čeká.
   se k oznámením nepřihlašují). Token (`push_tokens.token`) patří telefonu, ne člověku;
   při přihlášení jiného účtu ho ten nový převezme (trigger `push_tokens_takeover`, migrace
   `20261215002500_push_token_takeover.sql`, platí i pro starší appky). Dřív zápis druhého účtu potichu odmítlo RLS a telefon
-  cinkal dál prvnímu. Samotné odhlášení token nemaže, oznámení chodí starému účtu, dokud se nepřihlásí někdo jiný.
+  cinkal dál prvnímu.
+- **Po odhlášení telefon necinká** (15. 12. 2026, migrace `20261215101000_push_tokens_follow_session.sql`):
+  `push_tokens.session_id` ukazuje na přihlášení v `auth.sessions` (`on delete cascade`), doplňuje ho trigger z JWT.
+  Odhlášení relaci na serveru smaže a token zmizí s ní; stejně tak smazání účtu nebo odhlášení všude po změně hesla.
+  Platí i pro starší appky. Bez připojení se odhlásit nejde (server se to nedozví) a appka to od 15. 12. řekne
+  (`vys-aplikace/lib/sign-out.ts`); do té doby odhlášení jen předstírala.
 - Prázdné vlákno (založené, bez zprávy) se v seznamech neukazuje.
 
 **Appka** (`vys-aplikace`, nový vzhled 15. 12. 2026, commit `ed40ecec`; David: „ten design chatového prostředí se mi
