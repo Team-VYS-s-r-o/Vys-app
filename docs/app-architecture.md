@@ -192,7 +192,8 @@ Ověřeno 12. 12. na testovací externí organizaci: všechny dotčené tabulky 
 Per-org přepínatelný flag `coordinator_forgotten_attendance` (default zapnuto):
 koordinátor smí zapsat trenérům zapomenutou docházku (`POST /api/coordinator/attendance`,
 status „Zapsáno koordinátorem"); admin to vypíná/zapíná přes `PATCH /api/admin/feature-flags`
-(whitelist klíčů na serveru), toggle v admin webu v sekci Koordinátoři.
+(whitelist klíčů na serveru), toggle v admin webu v sekci Koordinátoři. Totéž oprávnění pouští koordinátora
+ke zprávám trenérů „Zapomněl jsem zapsat docházku“, viz „Zapomenutá docházka“ na konci.
 
 **Veřejný seznam trenérů:** `GET /api/public/coaches` vrací i fotky jako base64 (data: URL z `coach_profiles.profile_photo_url`)
 — celá odpověď má ~5,5 MB. Appka proto volá `?lite=1` (jen jména, lokality a odkaz na fotku) a obrázek bere z
@@ -274,7 +275,7 @@ na Express.
 | `products` | Produkty | kroužky / tábory / workshopy, ceny, trenéři, dokumenty |
 | `documents` | Dokumenty | šablony PDF, DPP šablony |
 | `messages` | Zprávy | broadcasty rodičům i trenérům |
-| `chat` | Chat | jedno okno přes celou výšku: vlevo záložky Rodiče, Trenéři (admin odpovídá jako podpora klubu) a Skupiny (místa tréninku), vpravo konverzace; v Trenérech dole zprávy trenérů s rodiči (jen čtení); `admin-chat.tsx` |
+| `chat` | Chat | jedno okno přes celou výšku: vlevo záložky Rodiče, Trenéři (admin odpovídá jako podpora klubu) a Skupiny (místa tréninku), vpravo konverzace; v Trenérech dole zprávy trenérů s rodiči (jen čtení); čtvrtá záložka Docházka = zapomenuté docházky trenérů k potvrzení; `admin-chat.tsx`, `admin-forgotten-attendance.tsx` |
 | `voting` | Hlasování | triky týdne (jen VYS) |
 | `coaches` | Trenéři | profily, schvalování, DPP, docházka, XP, finance |
 | `coordinators` | Koordinátoři | regionální koordinátoři a provize |
@@ -492,7 +493,8 @@ kartičky. `teamvys_update_nfc_settings()` / `teamvys_update_org_name()` — zá
     `extraCoaches`. Otázku „je to můj trénink" vždy řešit přes `slotHasCoach()` (`lib/coach-content.ts`), ne porovnáním
     dvou polí — do 7. 12. 2026 třetí trenér trénink mezi dnešními neviděl a nešla mu zapsat docházka
     (Hradec Králové, Šumperk; čtyři trenéři Jeseník a Písečná). Opraveno ve webu 8. 12. a v buildu 1.0.13 (iOS 51 / Android 45).
-    Zápis docházky trenéra jde jen v okně trénink ± 15 minut a s GPS do 300 m; mimo okno ji doplní koordinátor nebo admin.
+    Zápis docházky trenéra jde jen v okně trénink ± 15 minut a s GPS do 300 m; mimo okno ji doplní koordinátor nebo admin
+    (trenér jim od 15. 12. 2026 pošle den z appky, viz „Zapomenutá docházka“ na konci).
 20. **Kdo trénuje který kroužek = `products.coach_ids` ∪ `coach_sessions`.** `coach_ids` plní jen ruční přiřazení v adminu;
     trenér, který se přidá v aplikaci, a kroužky založené koordinátorem mají jen řádky v `coach_sessions`. Každý přehled
     trenérů podle kroužků proto musí číst obojí (admin: `buildCoachPlacementGroups` + `coachSessionMatchesProduct`,
@@ -1015,6 +1017,7 @@ tréninku; trenér uvidí jen svoje, admin všechny a rodič taky svoje“).** N
   `GET /api/cron/chat-retention` (denně 2:30 UTC, klíč `CRON_SECRET`) volá `teamvys_chat_purge_old()`. Smaže zprávy starší
   než 12 měsíců a soukromé konverzace, kde rok nikdo nenapsal; skupina zůstane, jen bez náhledu. Dobu slibují zásady
   ochrany osobních údajů (aplikacevys.cz i teamvys.cz) a zpracovatelská smlouva, měnit jen všechno zároveň.
+  Stejný cron maže i zprávy o zapomenuté docházce (`coach_attendance_requests`), zapsaná docházka zůstává.
 - **Zrušený účet:** trigger `trg_teamvys_chat_forget_profile` (před smazáním řádku v `app_profiles`) odstraní text i jméno
   u zpráv ve skupinách. Soukromé konverzace rodiče smaže cizí klíč, konverzace s odešlým trenérem rodiči zůstane.
 
@@ -1145,3 +1148,44 @@ Funguje i v ukázkovém adminu.
 - **Past:** natáčí se jen nad ukázkovým adminem (cookie `vys_admin_ukazka=1`). Videa vidí i cizí kluby, skutečné
   děti, rodiče ani čísla Team VYS v nich být nesmí. Když se sekce změní, video je potřeba přetočit (scénář má
   kroky navázané na názvy tlačítek).
+
+## Zapomenutá docházka (trenér pošle den, klub ji potvrdí; 15. 12. 2026)
+
+David: „trenér vybere jen datum a pošle a admin nebo koordinátor uvidí zprávu jako dobrý den, zapomněl jsem… a bude to
+v nějakém filtru, ať v tom admin ani koordinátor nemá bordel.“
+
+**Jak to jde:** trenér v appce otevře Přehled → Rychlé akce → Zapomenutá docházka, vybere den (nejvýš 100 dní zpět, i dnešek)
+a pošle. Nic dalšího nevyplňuje. Server z rozvrhu dohledá, kde a v kolik ten den trénoval. Správce nebo koordinátor kraje
+dostane hotovou zprávu „Dobrý den, v pondělí 8. 12. jsem si zapomněl/a zapsat docházku. Prosím o doplnění.“ a pod ní trénink:
+jedno klepnutí ho zapíše. Když to bylo jinde nebo jinak dlouho, vybere místo a hodiny. Trenérovi přijde oznámení, jak to dopadlo.
+
+| Kdo | Kde | Soubory |
+|---|---|---|
+| Trenér | Přehled → Rychlé akce; taky pod dnešním tréninkem, když už zapsat nejde | `components/coach/forgotten-attendance.tsx`, `lib/forgotten-attendance.ts` |
+| Koordinátor | Trenéři → záložka Zapomenutá docházka (`/treneri?zalozka=dochazka`), kulička u Trenérů | `components/coordinator/forgotten-requests.tsx`, `hooks/use-forgotten-attendance.ts` |
+| Správce | admin Chat → záložka Docházka | `src/components/admin/admin-forgotten-attendance.tsx` (společné prvky chatu jsou v `admin-chat-ui.tsx`) |
+
+**Databáze:** `coach_attendance_requests` (migrace `20261215180000`): trenér, den, `status` pending / recorded / dismissed, kdo a kdy
+to vyřídil, `recorded_lessons`. Na jeden den čeká od trenéra nejvýš jedna zpráva. RLS bez politik, čte a zapisuje jen server.
+
+**Server** (oddíl „Zapomenutá docházka“ v `server.js`):
+
+| Endpoint | Co dělá |
+|---|---|
+| `GET` / `POST /api/coach/forgotten-attendance`, `DELETE …/:id` | moje zprávy; poslat `{ date }`; vzít zpátky, dokud čeká |
+| `GET /api/staff/forgotten-attendance` | správce: celý klub; koordinátor: jen jeho kraj. Čekající + vyřízené za 30 dní, u každé navržené tréninky a co má ten den už zapsané |
+| `POST /api/staff/forgotten-attendance/:id/resolve` | `{ action: 'record', lessons: [key] }` nebo `{ action: 'record', place, durationHours, extra }`, `{ action: 'done' }` (zápis už má), `{ action: 'dismiss' }` |
+| `GET /api/chat/unread?attendance=1` | pro kuličku v adminu navíc časy čekajících zpráv; kulička počítá jen novější než poslední otevření záložky |
+
+- Zápis je obyčejný řádek `coach_attendance_records`, jaký by si trenér zapsal sám, jen `present` = „Zapomenutá docházka“ a
+  `status` „Zapsáno adminem“ nebo „Zapsáno koordinátorem“. Sazbu a výplatu dopočítají triggery jako vždy. Druhý zápis na stejné místo
+  a den server odmítne, dokud ho člověk nepotvrdí (`extra`).
+- Patří k modulu chatu (`module_chat`) a u koordinátora k oprávnění `forgotten_attendance`. Bez nich se nikde neukáže.
+- Návrh tréninku = `products.coach_ids` + `coach_sessions` + jednodenní zástupy (`shared_training_overrides`). **Past:** město v
+  `coach_sessions` může být z `products.city` i z názvu místa (kroužek „Jesenice · ZŠ Zdiměřice“ má město Zdiměřice), porovnávat
+  obojí, jinak je trénink v návrhu dvakrát. **Past:** datum v `coach_attendance_records.date_text` z appky má úzké mezery,
+  porovnávat den, měsíc a rok (`czechDateParts`), ne text.
+- Opraveno zároveň: když správce doplnil ručně docházku dvěma trenérům na stejném místě a ve stejný den, druhý zápis přepsal
+  toho prvního (`POST /api/coach/attendance`).
+
+Ukázka: appka `testtrener1` a admin `testadmin1` (`src/lib/demo/demo-forgotten.ts`), data nejsou propojená.

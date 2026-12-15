@@ -17957,7 +17957,7 @@ async function forgottenContext(orgId, rows) {
     return records;
   };
   const [productsRes, placeMap, sessions, overrides, records, profiles, photos] = await Promise.all([
-    supabase.from('products').select('id,type,place,primary_meta,coach_ids').eq('org_id', orgId),
+    supabase.from('products').select('id,type,place,city,venue,primary_meta,coach_ids').eq('org_id', orgId),
     chatCoachPlaceMap(orgId),
     chatSelectIn('coach_sessions', 'id,coach_id,city,venue,day,time,group_name,duration_hours', 'coach_id', coachIds, (query) => query.eq('org_id', orgId)),
     chatSelectIn('shared_training_overrides', 'product_id,occurrence_date,coach_id,action', 'coach_id', coachIds, (query) => query.eq('org_id', orgId).in('occurrence_date', days)),
@@ -18005,6 +18005,8 @@ function forgottenLessons(context, coachId, isoDay) {
       id: product.id,
       key: forgottenCourseKey(product.id),
       place: product.place,
+      // Město kroužku nemusí být to z názvu místa („Jesenice · ZŠ Zdiměřice“ leží ve Zdiměřicích).
+      places: [product.place, `${product.city} · ${product.venue}`],
       range: parseSessionTimeRange(product.primary_meta),
       today: parseScheduleDays(product.primary_meta).includes(dayName),
       coachIds: product.coach_ids || [],
@@ -18022,7 +18024,7 @@ function forgottenLessons(context, coachId, isoDay) {
     const place = `${session.city} · ${session.venue}`;
     const range = parseSessionTimeRange(when);
     const hours = numericOrFallback(session.duration_hours, null);
-    const same = courses.filter((course) => course.today && course.place === place && course.range?.start === range?.start);
+    const same = courses.filter((course) => course.today && course.places.includes(place) && course.range?.start === range?.start);
     if (same.length === 0) add(session.id, { place, range, hours, alias: session.id });
     for (const course of same) {
       add(course.key, { ...course, hours, alias: course.id });
