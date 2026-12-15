@@ -16415,6 +16415,9 @@ const CHAT_MESSAGES_LIMIT = 200;
 const CHAT_RATE_PER_MINUTE = 20;
 const CHAT_PARENT_SUPPORT_SUBTITLE = 'Platby, permanentka, účet';
 const CHAT_COACH_SUPPORT_SUBTITLE = 'Rozvrh, výplata, dokumenty';
+// Podpora má místo fotky logo klubu. Klub si ho nahrává v adminu (organizations.logo_url),
+// Team VYS ho tam nemá a jeho kočku vydává web appky.
+const CHAT_VYS_LOGO_URL = 'https://app.aplikacevys.cz/pwa/icon-192.png';
 const CHAT_CONVERSATION_COLS = 'id,org_id,kind,parent_profile_id,coach_profile_id,parent_name,coach_name,last_message_at,last_message_preview,last_sender_role,parent_unread,staff_unread,parent_read_at,staff_read_at,created_at';
 const CHAT_CHILD_COLS = 'id,first_name,last_name,parent_profile_id,parent_name,parent_phone,active_course,extra_courses,paid_status,org_id';
 
@@ -16423,12 +16426,17 @@ function chatOrgEnabled(org) {
   return flags.module_chat !== false;
 }
 
+function chatOrgLogo(org) {
+  if (org.logo_url) return supabase.storage.from(PRODUCT_IMAGES_BUCKET).getPublicUrl(org.logo_url).data.publicUrl;
+  return org.id === VYS_ORG_ID ? CHAT_VYS_LOGO_URL : null;
+}
+
 async function chatOrgs(orgIds) {
   const ids = Array.from(new Set((orgIds || []).filter(Boolean)));
   if (ids.length === 0) return new Map();
-  const { data, error } = await supabase.from('organizations').select('id,name,feature_flags').in('id', ids);
+  const { data, error } = await supabase.from('organizations').select('id,name,logo_url,feature_flags').in('id', ids);
   if (error) throw error;
-  return new Map((data || []).map((org) => [org.id, { id: org.id, name: orgSignatureName(org.name), enabled: chatOrgEnabled(org) }]));
+  return new Map((data || []).map((org) => [org.id, { id: org.id, name: orgSignatureName(org.name), logoUrl: chatOrgLogo(org), enabled: chatOrgEnabled(org) }]));
 }
 
 // Dotaz `in (…)` po dávkách — stovky id v jedné adrese by PostgREST odmítl.
@@ -16491,6 +16499,10 @@ async function chatCoachPlaceMap(orgId) {
     if (session.city && session.venue) places.get(session.coach_id)?.add(`${session.city} · ${session.venue}`);
   }
   return places;
+}
+
+function chatSortedPlaces(places) {
+  return Array.from(places || []).sort((a, b) => a.localeCompare(b, 'cs'));
 }
 
 async function chatChildrenOfParents(parentIds, orgId) {
@@ -16635,7 +16647,7 @@ async function chatParentContacts(actor) {
   const coachLinks = [];
   for (const org of orgs.values()) {
     if (!org.enabled) continue;
-    contacts.push({ key: `support:${org.id}`, kind: 'support', orgId: org.id, coachId: null, title: `Podpora · ${org.name}`, subtitle: CHAT_PARENT_SUPPORT_SUBTITLE, orgName: org.name, who: '', photoUrl: null });
+    contacts.push({ key: `support:${org.id}`, kind: 'support', orgId: org.id, coachId: null, title: `Podpora · ${org.name}`, subtitle: CHAT_PARENT_SUPPORT_SUBTITLE, orgName: org.name, who: '', photoUrl: org.logoUrl });
     const orgChildren = children.filter((child) => child.org_id === org.id);
     if (orgChildren.length === 0) continue;
     const placeMap = await chatCoachPlaceMap(org.id);
@@ -16664,6 +16676,7 @@ async function chatParentContacts(actor) {
       title: name,
       subtitle: `Trenér · ${who} · ${link.places.join(', ')}`,
       who,
+      places: link.places,
       photoUrl: coachPhotos.get(link.coachId) || null,
     });
   }
@@ -16740,8 +16753,8 @@ async function chatMarkRead(conversation, actor) {
 }
 
 // Trenér ↔ podpora: trenér vidí jen název klubu, správce kartu trenéra (kontakt a kde trénuje).
-async function chatCoachSupportContext(conversation, actor, orgName) {
-  if (actor.role === 'coach') return { title: `Podpora · ${orgName}`, subtitle: CHAT_COACH_SUPPORT_SUBTITLE, supervised: false };
+async function chatCoachSupportContext(conversation, actor, orgName, orgLogoUrl) {
+  if (actor.role === 'coach') return { title: `Podpora · ${orgName}`, subtitle: CHAT_COACH_SUPPORT_SUBTITLE, supervised: false, photoUrl: orgLogoUrl };
   const coachId = conversation.coach_profile_id;
   let profile = null;
   let places = [];
@@ -16754,7 +16767,7 @@ async function chatCoachSupportContext(conversation, actor, orgName) {
     ]);
     if (profileRes.error) throw profileRes.error;
     profile = profileRes.data;
-    places = Array.from(placeMap.get(coachId) || []).sort((a, b) => a.localeCompare(b, 'cs'));
+    places = chatSortedPlaces(placeMap.get(coachId));
     photoUrl = photos.get(coachId) || null;
   }
   const name = profile?.name || conversation.coach_name || 'Trenér';
@@ -16770,7 +16783,8 @@ async function chatCoachSupportContext(conversation, actor, orgName) {
 async function chatContext(conversation, actor) {
   const org = (await chatOrgs([conversation.org_id])).get(conversation.org_id);
   const orgName = org?.name || 'klub';
-  if (conversation.kind === 'coach_support') return chatCoachSupportContext(conversation, actor, orgName);
+  const orgLogoUrl = org?.logoUrl || null;
+  if (conversation.kind === 'coach_support') return chatCoachSupportContext(conversation, actor, orgName, orgLogoUrl);
 
   let coachPlaces = null;
   if (conversation.kind === 'coach' && conversation.coach_profile_id) {
@@ -16780,13 +16794,15 @@ async function chatContext(conversation, actor) {
   const coachChildren = coachPlaces ? allChildren.filter((child) => chatChildPlaces(child).some((place) => coachPlaces.has(place))) : [];
 
   if (actor.role === 'parent') {
-    if (conversation.kind === 'support') return { title: `Podpora · ${orgName}`, subtitle: CHAT_PARENT_SUPPORT_SUBTITLE, supervised: false };
+    if (conversation.kind === 'support') return { title: `Podpora · ${orgName}`, subtitle: CHAT_PARENT_SUPPORT_SUBTITLE, supervised: false, photoUrl: orgLogoUrl };
     const places = coachPlaces
       ? Array.from(new Set(coachChildren.flatMap((child) => chatChildPlaces(child).filter((place) => coachPlaces.has(place)))))
       : [];
     return {
       title: conversation.coach_name || 'Trenér',
       subtitle: ['Trenér', ...places].join(' · '),
+      // Kde trenér trénuje děti tohohle rodiče (appka to má v hlavičce konverzace).
+      places,
       supervised: true,
       photoUrl: (await chatCoachPhotos([conversation.coach_profile_id])).get(conversation.coach_profile_id) || null,
     };
@@ -16883,17 +16899,26 @@ app.get('/api/chat/overview', asyncRoute(async (request, response) => {
     for (const [id, org] of missingOrgs) orgs.set(id, org);
     // Fotky i pro trenéry, se kterými má rodič starší konverzaci (dítě už od nich odešlo).
     const rowPhotos = await chatCoachPhotos((data || []).map((row) => row.coach_profile_id));
-    const whoByCoach = new Map(coachLinks.map((link) => [`${link.orgId}:${link.coachId}`, link.children.map((child) => child.first_name || chatChildName(child)).join(', ')]));
+    const linkByCoach = new Map(coachLinks.map((link) => [`${link.orgId}:${link.coachId}`, link]));
     const conversations = (data || [])
       .filter((row) => orgs.get(row.org_id)?.enabled)
-      .map((row) => chatPublicConversation(row, actor, {
-        title: row.kind === 'support' ? `Podpora · ${orgs.get(row.org_id)?.name || 'klub'}` : (row.coach_name || 'Trenér'),
-        subtitle: row.kind === 'support' ? CHAT_PARENT_SUPPORT_SUBTITLE : 'Trenér',
-        contactKey: row.kind === 'support' ? `support:${row.org_id}` : `coach:${row.org_id}:${row.coach_profile_id}`,
-        orgName: orgs.get(row.org_id)?.name || '',
-        who: row.kind === 'coach' ? (whoByCoach.get(`${row.org_id}:${row.coach_profile_id}`) || '') : '',
-        photoUrl: row.kind === 'coach' ? (rowPhotos.get(row.coach_profile_id) || null) : null,
-      }));
+      .map((row) => {
+        const org = orgs.get(row.org_id);
+        if (row.kind === 'support') {
+          return chatPublicConversation(row, actor, { title: `Podpora · ${org?.name || 'klub'}`, subtitle: CHAT_PARENT_SUPPORT_SUBTITLE, contactKey: `support:${row.org_id}`, orgName: org?.name || '', who: '', photoUrl: org?.logoUrl || null });
+        }
+        // Bez vazby = trenér už dítě netrénuje, konverzace zůstává jen ke čtení.
+        const link = linkByCoach.get(`${row.org_id}:${row.coach_profile_id}`);
+        return chatPublicConversation(row, actor, {
+          title: row.coach_name || 'Trenér',
+          subtitle: 'Trenér',
+          contactKey: `coach:${row.org_id}:${row.coach_profile_id}`,
+          orgName: org?.name || '',
+          who: link ? link.children.map((child) => child.first_name || chatChildName(child)).join(', ') : '',
+          places: link ? link.places : [],
+          photoUrl: rowPhotos.get(row.coach_profile_id) || null,
+        });
+      });
     const enabled = Array.from(orgs.values()).some((org) => org.enabled);
     response.json({ enabled, role: 'parent', conversations, contacts, unread: conversations.reduce((sum, row) => sum + row.unread, 0) });
     return;
@@ -16921,7 +16946,7 @@ app.get('/api/chat/overview', asyncRoute(async (request, response) => {
     if (conversationsRes.error) throw conversationsRes.error;
     const rows = conversationsRes.data || [];
     const extras = await chatListExtras(rows.filter((row) => row.kind === 'coach'), actor);
-    const support = { title: `Podpora · ${org.name}`, subtitle: CHAT_COACH_SUPPORT_SUBTITLE, orgName: org.name, who: '', photoUrl: null };
+    const support = { title: `Podpora · ${org.name}`, subtitle: CHAT_COACH_SUPPORT_SUBTITLE, orgName: org.name, who: '', photoUrl: org.logoUrl };
     const conversations = rows.map((row) => chatPublicConversation(row, actor, row.kind === 'coach_support'
       ? { ...support, contactKey: `support:${row.org_id}` }
       : {
@@ -16947,6 +16972,7 @@ app.get('/api/chat/overview', asyncRoute(async (request, response) => {
         title: parentNames.get(parentProfileId) || children.map((child) => child.parent_name).find(Boolean) || 'Rodič',
         subtitle: children.map((child) => `${chatChildName(child)} · ${chatChildPlaces(child).join(', ')}`).join('  |  '),
         who: children.map((child) => child.first_name || chatChildName(child)).join(', '),
+        places: Array.from(new Set(children.flatMap(chatChildPlaces))),
       }))
       .sort((a, b) => a.title.localeCompare(b.title, 'cs'));
     const contacts = [{ key: `support:${actor.orgId}`, kind: 'coach_support', orgId: actor.orgId, ...support }, ...parents];
@@ -16969,9 +16995,11 @@ app.get('/api/chat/overview', asyncRoute(async (request, response) => {
     .limit(300);
   if (error) throw error;
   const rows = data || [];
-  const [extras, coachPhotos] = await Promise.all([
+  const withCoaches = scope === 'coaches' || scope === 'all';
+  const [extras, coachPhotos, placeMap] = await Promise.all([
     chatListExtras(rows.filter((row) => row.kind !== 'coach_support'), actor),
     chatCoachPhotos(rows.filter((row) => row.kind !== 'support').map((row) => row.coach_profile_id)),
+    withCoaches ? chatCoachPlaceMap(actor.orgId) : new Map(),
   ]);
   const conversations = rows.map((row) => {
     const withCoach = row.kind === 'coach_support';
@@ -16983,6 +17011,7 @@ app.get('/api/chat/overview', asyncRoute(async (request, response) => {
       coachPhotoUrl,
       // Appka kreslí fotku toho, s kým si správce píše (rodiče fotku nemají).
       photoUrl: withCoach ? coachPhotoUrl : null,
+      ...(withCoach ? { places: chatSortedPlaces(placeMap.get(row.coach_profile_id)) } : null),
       ...(extras.get(row.id) || { children: [], who: '', due: false }),
     });
   });
@@ -16991,7 +17020,7 @@ app.get('/api/chat/overview', asyncRoute(async (request, response) => {
   if (scope === 'parents' || scope === 'all') {
     const { data: childRows, error: childError } = await supabase
       .from('participants')
-      .select('id,first_name,last_name,parent_profile_id,parent_name,active_course')
+      .select('id,first_name,last_name,parent_profile_id,parent_name,active_course,extra_courses')
       .eq('org_id', actor.orgId)
       .not('parent_profile_id', 'is', null);
     if (childError) throw childError;
@@ -17013,12 +17042,12 @@ app.get('/api/chat/overview', asyncRoute(async (request, response) => {
         title: parentNames.get(parentProfileId) || children.map((child) => child.parent_name).find(Boolean) || 'Rodič',
         subtitle: children.map((child) => [chatChildName(child), child.active_course].filter(Boolean).join(' · ')).join('  |  '),
         who: children.map((child) => child.first_name || chatChildName(child)).join(', '),
+        places: Array.from(new Set(children.flatMap(chatChildPlaces))),
       }))
       .sort((a, b) => a.title.localeCompare(b.title, 'cs')));
   }
-  if (scope === 'coaches' || scope === 'all') {
-    // Komu z trenérů jde napsat: všichni schválení trenéři klubu. Místa jsou jen pro hledání.
-    const placeMap = await chatCoachPlaceMap(actor.orgId);
+  if (withCoaches) {
+    // Komu z trenérů jde napsat: všichni schválení trenéři klubu.
     const coachIds = Array.from(placeMap.keys());
     const [coachProfiles, contactPhotos] = await Promise.all([chatSelectIn('app_profiles', 'id,name', 'id', coachIds), chatCoachPhotos(coachIds)]);
     contacts.push(...coachProfiles
@@ -17030,6 +17059,7 @@ app.get('/api/chat/overview', asyncRoute(async (request, response) => {
         title: row.name || 'Trenér',
         subtitle: Array.from(placeMap.get(row.id) || []).join('  |  '),
         who: '',
+        places: chatSortedPlaces(placeMap.get(row.id)),
         photoUrl: contactPhotos.get(row.id) || null,
       }))
       .sort((a, b) => a.title.localeCompare(b.title, 'cs')));
