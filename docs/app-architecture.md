@@ -1173,27 +1173,32 @@ Funguje i v ukázkovém adminu.
 ## Zapomenutá docházka (trenér pošle den, klub ji potvrdí; 15. 12. 2026)
 
 David: „trenér vybere jen datum a pošle a admin nebo koordinátor uvidí zprávu jako dobrý den, zapomněl jsem… a bude to
-v nějakém filtru, ať v tom admin ani koordinátor nemá bordel.“
+v nějakém filtru, ať v tom admin ani koordinátor nemá bordel.“ A ještě týž den: trenér ji má mít „přímo v tom chatu“, ne na první straně.
 
-**Jak to jde:** trenér v appce otevře Přehled → Rychlé akce → Zapomenutá docházka, vybere den (nejvýš 100 dní zpět, i dnešek)
-a pošle. Nic dalšího nevyplňuje. Server z rozvrhu dohledá, kde a v kolik ten den trénoval. Správce nebo koordinátor kraje
+**Jak to jde:** trenér v appce otevře Zprávy → Podpora a nad polem na psaní klepne na Zapomenutá docházka, vybere den (nejvýš
+100 dní zpět, i dnešek) a pošle. Nic dalšího nevyplňuje. Server z rozvrhu dohledá, kde a v kolik ten den trénoval. Správce nebo koordinátor kraje
 dostane hotovou zprávu „Dobrý den, v pondělí 8. 12. jsem si zapomněl/a zapsat docházku. Prosím o doplnění.“ a pod ní trénink:
-jedno klepnutí ho zapíše. Když to bylo jinde nebo jinak dlouho, vybere místo a hodiny. Trenérovi přijde oznámení, jak to dopadlo.
+jedno klepnutí ho zapíše. Když to bylo jinde nebo jinak dlouho, vybere místo a hodiny. Trenérovi přijde oznámení, které otevře
+konverzaci s podporou. Tam má svou zprávu jako každou jinou a pod ní, jak dopadla („Čeká, až ji klub doplní“ a Vzít zpět,
+„Doplněno: …“, „Klub ji nezapsal“).
 
 | Kdo | Kde | Soubory |
 |---|---|---|
-| Trenér | Přehled → Rychlé akce; taky pod dnešním tréninkem, když už zapsat nejde | `components/coach/forgotten-attendance.tsx`, `lib/forgotten-attendance.ts` |
+| Trenér | Zprávy → Podpora, tlačítko nad polem na psaní; pod dnešním tréninkem, když už zapsat nejde, je odkaz, který tam vede s předvybraným dneškem | `components/chat/chat-attendance.tsx`, `lib/forgotten-attendance.ts`, odeslání `hooks/use-chat.ts` (`sendAttendance`, `withdraw`) |
 | Koordinátor | Trenéři → záložka Zapomenutá docházka (`/treneri?zalozka=dochazka`), kulička u Trenérů | `components/coordinator/forgotten-requests.tsx`, `hooks/use-forgotten-attendance.ts` |
 | Správce | admin Chat → záložka Docházka | `src/components/admin/admin-forgotten-attendance.tsx` (společné prvky chatu jsou v `admin-chat-ui.tsx`) |
 
 **Databáze:** `coach_attendance_requests` (migrace `20261215180000`): trenér, den, `status` pending / recorded / dismissed, kdo a kdy
 to vyřídil, `recorded_lessons`. Na jeden den čeká od trenéra nejvýš jedna zpráva. RLS bez politik, čte a zapisuje jen server.
+V `chat_messages` tyhle zprávy **nejsou schválně**: správce by je měl v Podpoře mezi ostatními a musel by je vyřizovat dvakrát.
+Do vlákna i do náhledu v seznamu je server přimíchá jen trenérovi.
 
 **Server** (oddíl „Zapomenutá docházka“ v `server.js`):
 
 | Endpoint | Co dělá |
 |---|---|
-| `GET` / `POST /api/coach/forgotten-attendance`, `DELETE …/:id` | moje zprávy; poslat `{ date }`; vzít zpátky, dokud čeká |
+| `GET` / `POST /api/coach/forgotten-attendance`, `DELETE …/:id` | podklady pro kalendář (odkdy dokdy, co čeká, `recorded` = zapsané dny); poslat `{ date }`; vzít zpátky, dokud čeká |
+| `GET /api/chat/conversations/:id` a `/api/chat/overview` | trenérovi u konverzace `coach_support` navíc jeho zprávy o docházce (`message.attendance` = den a stav), správci nic (`forgottenMessages`) |
 | `GET /api/staff/forgotten-attendance` | správce: celý klub; koordinátor: jen jeho kraj. Čekající + vyřízené za 30 dní, u každé navržené tréninky a co má ten den už zapsané |
 | `POST /api/staff/forgotten-attendance/:id/resolve` | `{ action: 'record', lessons: [key] }` nebo `{ action: 'record', place, durationHours, extra }`, `{ action: 'done' }` (zápis už má), `{ action: 'dismiss' }` |
 | `GET /api/chat/unread?attendance=1` | pro kuličku v adminu navíc časy čekajících zpráv; kulička počítá jen novější než poslední otevření záložky |
@@ -1201,6 +1206,8 @@ to vyřídil, `recorded_lessons`. Na jeden den čeká od trenéra nejvýš jedna
 - Zápis je obyčejný řádek `coach_attendance_records`, jaký by si trenér zapsal sám, jen `present` = „Zapomenutá docházka“ a
   `status` „Zapsáno adminem“ nebo „Zapsáno koordinátorem“. Sazbu a výplatu dopočítají triggery jako vždy. Druhý zápis na stejné místo
   a den server odmítne, dokud ho člověk nepotvrdí (`extra`).
+- Po odeslání, vzetí zpět i vyřízení uloží server řádek konverzace trenéra s podporou beze změny (`forgottenAnnounce`). Appka
+  i admin poslouchají jen `chat_conversations`, takže se díky tomu stav hned přepne trenérovi i klubu.
 - Patří k modulu chatu (`module_chat`) a u koordinátora k oprávnění `forgotten_attendance`. Bez nich se nikde neukáže.
 - Návrh tréninku = `products.coach_ids` + `coach_sessions` + jednodenní zástupy (`shared_training_overrides`). **Past:** město v
   `coach_sessions` může být z `products.city` i z názvu místa (kroužek „Jesenice · ZŠ Zdiměřice“ má město Zdiměřice), porovnávat
