@@ -1538,6 +1538,26 @@ function workshopEventDate(product) {
   return parseProductDate(product?.event_date) || parseProductDate(product?.primary_meta) || parseProductDate(product?.expires_at);
 }
 
+/** Poslední den z textu termínu („14. – 15. 12. 2026 · 10:00 – 13:00" → 2026-12-15). */
+function lastDayInText(value) {
+  const text = String(value || '');
+  const days = [
+    ...Array.from(text.matchAll(/\d{4}-\d{2}-\d{2}/g), ([iso]) => iso),
+    ...Array.from(text.matchAll(/(\d{1,2})\.\s*(\d{1,2})\.\s*(\d{4})/g), ([, day, month, year]) => `${year}-${month.padStart(2, '0')}-${day.padStart(2, '0')}`),
+  ].sort();
+  return days[days.length - 1] || '';
+}
+
+// Termín, který si nákup odnese na vstupenku, do e-mailu a do potvrzení. Admin ho
+// u workshopu ukládá jen do primary_meta; event_date a expires_at nechává prázdné.
+function purchaseTerm(product) {
+  const isWorkshop = isWorkshopProduct(product);
+  return {
+    event_date: product.event_date || (isWorkshop ? product.primary_meta : '') || '',
+    expires_at: product.expires_at || (isWorkshop ? lastDayInText(product.event_date || product.primary_meta) : '') || '',
+  };
+}
+
 function workshopPurchaseGate(product, interestCount) {
   if (!isWorkshopProduct(product)) return { canPurchase: true, interestCount };
 
@@ -5401,8 +5421,7 @@ app.post('/api/payments/checkout', asyncRoute(async (request, response) => {
       ].filter(Boolean).join(' · '),
       place: product.place,
       org_id: product.org_id || VYS_ORG_ID,
-      event_date: product.event_date || '',
-      expires_at: product.expires_at || '',
+      ...purchaseTerm(product),
     },
   });
 
@@ -5758,8 +5777,7 @@ app.post('/api/payments/payment-intent', asyncRoute(async (request, response) =>
     price_label: priceLabel,
     place: product.place,
     org_id: product.org_id || VYS_ORG_ID,
-    event_date: product.event_date || '',
-    expires_at: product.expires_at || '',
+    ...purchaseTerm(product),
     training_days: trainingDays ? trainingDays.join(',') : '',
     extra_places: extraPlaces ? extraPlaces.join('|') : '',
   };
