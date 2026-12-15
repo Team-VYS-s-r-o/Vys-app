@@ -979,14 +979,27 @@ otevření okna (pustí ho až klik na přehrávač), a dokud ho nikdo nepustí,
 Funguje i v ukázkovém adminu.
 
 - Tlačítko a okno: `aplikacevys.cz/src/components/admin/guide-video.tsx` (`GuideVideoButton` v `AdminHeader`).
+  Ovládání je vlastní a leží **pod** videem, protože to z prohlížeče zakrývalo titulky.
 - Seznam videí podle sekcí: `aplikacevys.cz/src/lib/guide-videos.ts` (`GUIDE_VIDEOS`). Sekce bez záznamu tlačítko
-  nemá. Sekce smí mít víc videí (Nastavení: platby, e-maily, moduly) – v okně se přepínají.
+  nemá. Sekce smí mít víc videí (Nastavení: platby, e-maily, moduly) – v okně se přepínají. `clubOnly: true` =
+  video vidí jen cizí kluby (Platby kartou a E-maily klubu, Team VYS je v adminu nemá).
+- Video má každá sekce kromě Hlasování (jen Team VYS): Přehled, Docházka, Statistiky, Registr, Zprávy, Chat,
+  Účastníci, Trenéři, Koordinátoři, Produkty, Dokumenty, Finance, Výplaty, Faktury, Nadace, Hra, NFC kartičky
+  a Nastavení (Platby kartou, E-maily klubu, Moduly). Hotovo 15. 12. 2026.
 - Soubory: Supabase Storage, veřejný bucket `admin-navody`, `<klíč>-v<verze>.mp4` + `.jpg` (náhled). Verze je
   v názvu, mezipaměť na rok. **Ne** v `public/` adminu: šlo by to přes Vercel a do jeho limitů přenosu.
 - Výroba: `aplikacevys.cz/scripts/admin-navody/` (postup v `README.md` tamtéž). Hlas z Higgsfieldu (Harrison,
   ElevenLabs v4) → zarovnání po slovech (`hlas.py`, faster-whisper) → natočení ukázkového adminu podle hlasu
   (`natoc.mjs`, Chrome bez okna) → složení s kamerou, kurzorem a titulky (`sloz.mjs`) → nahrání (`nahraj.mjs`).
   Pracovní soubory jsou mimo repo v `~/Downloads/VYS-admin-navody/`.
+- Styl videí (David 14. 12. 2026): klidná kamera, mírné přiblížení, žádné rámečky kolem všeho, akce se děje na
+  stránce. Pravidla: `scripts/admin-navody/JAK-PSAT-SCENAR.md`, stav všech videí: `scripts/admin-navody/SCENARE.md`.
+- Ukázkový admin má kvůli videům i stavy, které jinde nejsou: trenéra čekajícího na schválení (Matěj Urban,
+  `approval_status: 'pending'`) a vymyšlená čísla účtů trenérů, která schválně neprojdou kontrolou banky (mod 11).
+  Scénář si může ukázku přepnout ve `setup(ctx)`: video Plateb kartou nastaví localStorage `vys-ukazka-platby` =
+  `nezapnuto` (`demo-fetch.ts`), aby šlo ukázat zapínání plateb od začátku.
+- Titulky jsou dole; věta s `top: true` je má nahoře (Chat celý, protože okno chatu sahá k dolnímu okraji
+  a pole pro zprávu by zakryly).
 - **Past:** natáčí se jen nad ukázkovým adminem (cookie `vys_admin_ukazka=1`). Videa vidí i cizí kluby, skutečné
   děti, rodiče ani čísla Team VYS v nich být nesmí. Když se sekce změní, video je potřeba přetočit (scénář má
   kroky navázané na názvy tlačítek).
