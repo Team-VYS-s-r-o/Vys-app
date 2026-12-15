@@ -219,6 +219,17 @@ ke zprávám trenérů „Zapomněl jsem zapsat docházku“, viz „Zapomenutá
 (znění při podpisu, vyplněné údaje, kdo a kdy podepsal; bez IP). Jen děti z jeho kraje a jen s oprávněním `children_data`.
 V appce: karta účastníka (`components/coordinator/participant-modal.tsx`) → sekce Dokumenty → `signed-document.tsx` (na PC iPhone + důkaz o podpisu v okně).
 
+**Kdo náklad z faktury nese (od 15. 12. 2026):** `invoices.region` — prázdné = celý klub, jinak kraj. Admin ho volí ve formuláři
+Přidat fakturu i v detailu faktury (pole „Kdo náklad nese“, `InvoiceRegionField` v `admin-dashboard.tsx`).
+- Zisk kraje a provizi počítá `computeRegionFinance`: faktura s krajem se odečte **celá** (měsíc podle `datum_zaplaceni`, jen uhrazená),
+  faktura celého klubu se štítkem obsahujícím „marketing“ se odečte **podílem** podle tržeb kraje, ostatní faktury klubu provizi nemění.
+- **Nájem a trenéři se ke kraji nepřiřazují** (`invoiceCoveredByAttendance`, totéž pravidlo v adminu i v ukázce): kraji je počítá docházka,
+  faktura je jen doklad. Server jim kraj sám vymaže a do výpočtu je nepustí, i kdyby ho měly z dřívějška.
+- Faktura od koordinátora (`zdroj = 'koordinator'`) zůstává vždy u jeho kraje — podle něj se ukazuje u měsíce výplaty.
+- `GET /api/admin/invoices` vrací i `regions` (`[{ region, coordinator }]`) = kraje, kde klub něco pořádá nebo má koordinátora.
+  Klub bez koordinátorů nebo s vypnutým modulem dostane prázdný seznam a volbu nevidí.
+- Koordinátor v appce vidí jen součet (Výplaty → měsíc → „Faktury kraje“), ne jednotlivé faktury.
+
 **Mapa měst koordinátora:** `GET /api/coordinator/overview` vrací i `locations` (+ `locationsMissingPins`) —
 rozpad kraje po městech (`buildRegionLocations`): souřadnice, termíny, děti, trenéři, dokumenty dětí,
 hodnocení, zisk a výdaje za tento/minulý měsíc/celkem, smlouvy s halou (`product_admin_info`) a faktury
@@ -296,7 +307,7 @@ na Express.
 | `coaches` | Trenéři | profily, schvalování, DPP, docházka, XP, finance |
 | `coordinators` | Koordinátoři | regionální koordinátoři a provize |
 | `payouts` | Výplaty | Stripe výplaty trenérům |
-| `invoices` | Faktury | přijaté faktury od trenérů |
+| `invoices` | Faktury | přijaté faktury (vlastní, od trenérů, od koordinátorů); u každé jde zvolit, kdo náklad nese — celý klub, nebo jeden kraj |
 | `finance` | Finance | cash flow, nájmy hal, předplatná klubu, trend |
 | `nfc` | NFC kartičky | záloha, lhůta, poplatek (přes RPC) |
 

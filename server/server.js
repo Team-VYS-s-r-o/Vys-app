@@ -10568,19 +10568,70 @@ app.post('/api/admin/products/video-upload-url', asyncRoute(async (request, resp
   response.json({ signedUrl: data.signedUrl, path: data.path });
 }));
 
+// Faktura trenéra a faktura za halu jsou jen doklad k částce, kterou kraji počítá
+// docházka (hodiny trenérů, nájem za odtrénované lekce). Ke kraji se proto
+// nepřiřazují a do jeho nákladů nevstupují, jinak by se odečetly dvakrát.
+// Stejné pravidlo drží admin (invoiceCoveredByAttendance v admin-dashboard.tsx).
+function invoiceCoveredByAttendance(invoice) {
+  if (invoice.coach_id || invoice.zdroj === 'coach') return true;
+  const label = String(invoice.kategorie || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
+  return label.startsWith('trener') || label.includes('telocvic') || label.includes('najem');
+}
+
+function invoiceRegionFromInput(value) {
+  const region = optionalString(value);
+  if (!region) return null;
+  if (!CZECH_REGIONS.includes(region)) throw httpError('Neznámý kraj.', 400);
+  return region;
+}
+
+// Kraje, kterým jde fakturu přiřadit: kde klub něco pořádá nebo má koordinátora.
+// Klub bez koordinátorů dostane prázdný seznam a volbu kraje vůbec neuvidí.
+async function invoiceRegionOptions(orgId) {
+  if (!(await orgModuleEnabled(orgId, 'module_coordinators'))) return [];
+  const [productsRes, coordinatorsRes] = await Promise.all([
+    supabase.from('products').select('region').eq('org_id', orgId).not('region', 'is', null),
+    supabase.from('coordinator_profiles').select('id,org_id,region'),
+  ]);
+  if (productsRes.error) throw productsRes.error;
+  if (coordinatorsRes.error) throw coordinatorsRes.error;
+  const coordinators = (coordinatorsRes.data || []).filter((row) => (row.org_id || VYS_ORG_ID) === orgId && row.region);
+  if (coordinators.length === 0) return [];
+
+  const { data: people, error: peopleError } = await supabase.from('app_profiles').select('id,name').in('id', coordinators.map((row) => row.id));
+  if (peopleError) throw peopleError;
+  const nameById = new Map((people || []).map((person) => [person.id, person.name || null]));
+  const regions = new Set([...(productsRes.data || []), ...coordinators].map((row) => row.region).filter(Boolean));
+  return Array.from(regions)
+    .sort((a, b) => a.localeCompare(b, 'cs'))
+    .map((region) => ({
+      region,
+      coordinator: coordinators.filter((row) => row.region === region).map((row) => nameById.get(row.id)).filter(Boolean).join(', ') || null,
+    }));
+}
+
+const ADMIN_INVOICE_COLUMNS = 'id,dodavatel,castka,mena,datum_vystaveni,datum_splatnosti,cislo_faktury,popis,file_url,kategorie,zaplaceno,datum_zaplaceni,odeslal,coach_id,coordinator_id,zdroj,prijato,created_at,gym_place,nfc_card_count,nfc_cards_applied,period,region';
+
 app.get('/api/admin/invoices', asyncRoute(async (request, response) => {
   requireServices();
   const profile = await requireAdmin(request);
   const orgId = await adminOrgId(profile);
 
-  const { data, error } = await supabase
-    .from('invoices')
-    .select('id,dodavatel,castka,mena,datum_vystaveni,datum_splatnosti,cislo_faktury,popis,file_url,kategorie,zaplaceno,datum_zaplaceni,odeslal,coach_id,coordinator_id,zdroj,prijato,created_at,gym_place,nfc_card_count,nfc_cards_applied,period')
-    .eq('org_id', orgId)
-    .order('created_at', { ascending: false });
+  const [{ data, error }, regions] = await Promise.all([
+    supabase
+      .from('invoices')
+      .select(ADMIN_INVOICE_COLUMNS)
+      .eq('org_id', orgId)
+      .order('created_at', { ascending: false }),
+    // Bez krajů se faktury i tak musí načíst — jen zmizí volba kraje.
+    invoiceRegionOptions(orgId).catch((regionsError) => {
+      console.error('[admin/invoices] kraje se nenačetly:', regionsError?.message || regionsError);
+      return [];
+    }),
+  ]);
 
   if (error) throw error;
-  response.json({ invoices: (data || []).filter((invoice) => !isSeedInvoice(invoice)) });
+  response.json({ invoices: (data || []).filter((invoice) => !isSeedInvoice(invoice)), regions });
 }));
 
 app.post('/api/admin/invoices', asyncRoute(async (request, response) => {
@@ -10609,13 +10660,15 @@ app.post('/api/admin/invoices', asyncRoute(async (request, response) => {
       : null,
     nfc_cards_applied: Boolean(invoice.nfcCardsApplied),
     zdroj: 'admin',
+    region: invoiceRegionFromInput(invoice.region),
     org_id: orgId,
   };
+  if (invoiceCoveredByAttendance(row)) row.region = null;
 
   const { data, error } = await supabase
     .from('invoices')
     .insert(row)
-    .select('id,dodavatel,castka,mena,datum_vystaveni,datum_splatnosti,cislo_faktury,popis,file_url,kategorie,zaplaceno,datum_zaplaceni,odeslal,coach_id,coordinator_id,zdroj,prijato,created_at,gym_place,nfc_card_count,nfc_cards_applied')
+    .select(ADMIN_INVOICE_COLUMNS)
     .single();
 
   if (error) throw error;
@@ -10647,6 +10700,28 @@ app.patch('/api/admin/invoices/:id', asyncRoute(async (request, response) => {
   if (Object.prototype.hasOwnProperty.call(request.body, 'gymPlace')) {
     patch.gym_place = optionalString(request.body.gymPlace) || null;
   }
+  // Kraj, který náklad nese celý — prázdná hodnota = celý klub. Faktura, kterou
+  // poslal koordinátor, zůstává u jeho kraje: podle něj ji vidí u měsíce výplaty.
+  const changesRegion = Object.prototype.hasOwnProperty.call(request.body, 'region');
+  if (changesRegion || Object.prototype.hasOwnProperty.call(patch, 'kategorie')) {
+    const { data: current, error: currentError } = await supabase
+      .from('invoices')
+      .select('id,kategorie,coach_id,zdroj,region')
+      .eq('id', id)
+      .eq('org_id', orgId)
+      .maybeSingle();
+    if (currentError) throw currentError;
+    if (!current) throw httpError('Faktura nenalezena.', 404);
+    const region = changesRegion ? invoiceRegionFromInput(request.body.region) : current.region;
+    if (current.zdroj === 'koordinator') {
+      if (changesRegion) throw httpError('Faktura koordinátora patří vždy k jeho kraji.', 400);
+    } else if (region && invoiceCoveredByAttendance({ ...current, ...patch })) {
+      if (changesRegion) throw httpError('Nájem a trenéry počítá systém ke kraji sám z docházky, fakturu k němu přiřadit nejde.', 400);
+      patch.region = null;
+    } else if (changesRegion) {
+      patch.region = region;
+    }
+  }
   if (Object.keys(patch).length === 0) throw new Error('Není co upravit.');
 
   const { data, error } = await supabase
@@ -10654,7 +10729,7 @@ app.patch('/api/admin/invoices/:id', asyncRoute(async (request, response) => {
     .update(patch)
     .eq('id', id)
     .eq('org_id', orgId)
-    .select('id,dodavatel,castka,mena,datum_vystaveni,datum_splatnosti,cislo_faktury,popis,file_url,kategorie,zaplaceno,datum_zaplaceni,odeslal,coach_id,coordinator_id,zdroj,prijato,created_at,gym_place,nfc_card_count,nfc_cards_applied')
+    .select(ADMIN_INVOICE_COLUMNS)
     .single();
 
   if (error) throw error;
@@ -11157,7 +11232,7 @@ async function computeRegionFinance(orgId, region, percent, coordinatorId, commi
 
   const { data: invoices, error: invoicesError } = await supabase
     .from('invoices')
-    .select('id,dodavatel,castka,mena,popis,kategorie,cislo_faktury,period,zaplaceno,datum_zaplaceni,file_url,zdroj,coordinator_id,region,odeslal,created_at')
+    .select('id,dodavatel,castka,mena,popis,kategorie,cislo_faktury,period,zaplaceno,datum_zaplaceni,file_url,zdroj,coach_id,coordinator_id,region,odeslal,created_at')
     .eq('org_id', orgId)
     .eq('region', region)
     .order('created_at', { ascending: false });
@@ -11172,8 +11247,10 @@ async function computeRegionFinance(orgId, region, percent, coordinatorId, commi
       .normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
     return normalized.includes('odmena koordinator');
   };
+  // Nájem a trenéři se počítají níž z docházky, jejich faktura je jen doklad.
+  const countsAsRegionCost = (invoice) => Boolean(invoice.zaplaceno) && !isCoordinatorRewardInvoice(invoice) && !invoiceCoveredByAttendance(invoice);
   const invoiceCost = (invoices || [])
-    .filter((invoice) => invoice.zaplaceno && !isCoordinatorRewardInvoice(invoice))
+    .filter(countsAsRegionCost)
     .reduce((sum, invoice) => sum + parseInvoiceAmount(invoice.castka), 0);
 
   // ── Nájmy hal: gym_rents (Kč/h) × skutečně odtrénované lekce v kraji. Lekce
@@ -11291,7 +11368,7 @@ async function computeRegionFinance(orgId, region, percent, coordinatorId, commi
     if (key) monthBucket(key).coachCost += Number(record.amount) || 0;
   }
   for (const invoice of invoices || []) {
-    if (!invoice.zaplaceno || isCoordinatorRewardInvoice(invoice)) continue;
+    if (!countsAsRegionCost(invoice)) continue;
     const key = monthKeyFromDate(parseFlexibleDate(invoice.datum_zaplaceni) || parseFlexibleDate(invoice.created_at));
     if (key) monthBucket(key).invoiceCost += parseInvoiceAmount(invoice.castka);
   }
