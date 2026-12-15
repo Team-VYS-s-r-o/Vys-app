@@ -2209,6 +2209,8 @@ async function createDigitalPassForPurchase(purchase, productOverride) {
     .from('digital_passes')
     .upsert({
       id: passId,
+      // DB trigger řádek založí bez klubu (výchozí = Team VYS) — tady se opraví na klub z nákupu.
+      org_id: purchase.org_id || product?.org_id || VYS_ORG_ID,
       participant_id: purchase.participant_id,
       holder_name: purchase.participant_name,
       title: passTitle,
@@ -2890,10 +2892,12 @@ app.post('/api/workshop-interests', asyncRoute(async (request, response) => {
 
   const participantName = requiredString(request.body.participantName, 'participantName');
   const product = await getProduct(productId);
-  if (!isWorkshopProduct(product)) throw httpError('Zájem lze zapsat jen u workshopu s youtuberem.', 400);
+  if (!isWorkshopProduct(product)) throw httpError('Zájem lze zapsat jen u workshopu.', 400);
 
   const row = {
     id: `workshop-interest-${product.id}-${participantId}`,
+    // Bez klubu by sloupec doplnil výchozí Team VYS.
+    org_id: product.org_id || VYS_ORG_ID,
     parent_profile_id: parentProfileId,
     product_id: product.id,
     participant_id: participantId,
@@ -2925,10 +2929,11 @@ app.post('/api/workshop-interests', asyncRoute(async (request, response) => {
   if (gate.canPurchase && !existingInterest) {
     const title = `Vstupenka na ${product.title}`;
     const body = `Díky za zájem! Vstupenku koupíš v aplikaci v záložce Platby → Workshopy tlačítkem Koupit. Pokud ho tam nevidíš, máš starší verzi aplikace: aktualizuj ji, nebo kup vstupenku ve webové verzi ${PARENT_APP_URL} (stejné přihlášení).`;
+    const brand = await emailBrandForOrg(product.org_id);
     // Čeká se na dokončení — po odeslání odpovědi už serverless funkce nemusí doběhnout.
     await deliverPassReminderInApp({
       orgId: product.org_id || VYS_ORG_ID,
-      orgName: 'Team VYS',
+      orgName: brand.isVys ? brand.shortName : brand.name,
       parentProfileId,
       title,
       body,
@@ -5861,8 +5866,14 @@ const VYS_CONFIRMATION_ISSUER = {
 const CONFIRMATION_ACTIVITY_LABELS = {
   'Kroužek': 'sportovní kroužek — pravidelná pohybová aktivita dětí',
   'Tábor': 'sportovní (příměstský) tábor',
-  'Workshop': 'sportovní workshop s youtuberem',
+  'Workshop': 'sportovní workshop',
 };
+
+// Workshopy Team VYS vede youtuber, workshopy ostatních klubů můžou být jakékoli.
+function confirmationActivityLabel(type, orgId) {
+  if (type === 'Workshop' && (orgId || VYS_ORG_ID) === VYS_ORG_ID) return 'sportovní workshop s youtuberem';
+  return CONFIRMATION_ACTIVITY_LABELS[type] || optionalString(type);
+}
 
 function confirmationSignature(purchaseId, expires) {
   return crypto
@@ -5991,7 +6002,7 @@ app.get('/api/parent/purchases/:id/confirmation.pdf', asyncRoute(async (request,
 
   const amountLabel = `${Number(purchase.amount || 0).toLocaleString('cs-CZ')} Kč`;
   const paidAtLabel = formatConfirmationDate(purchase.paid_at) || formatConfirmationDate(purchase.created_at);
-  const activityLabel = CONFIRMATION_ACTIVITY_LABELS[purchase.type] || optionalString(purchase.type);
+  const activityLabel = confirmationActivityLabel(purchase.type, orgId);
   const issuedLabel = new Date().toLocaleDateString('cs-CZ');
 
   const labelX = doc.page.margins.left;
@@ -7429,21 +7440,25 @@ app.get('/api/ticket/:purchaseId', asyncRoute(async (request, response) => {
 // Jen čtení; „odbavení" se nikam nezapisuje.
 app.post('/api/staff/ticket/scan', asyncRoute(async (request, response) => {
   requireServices();
-  await requireStaff(request);
+  const profile = await requireStaff(request);
   const purchaseId = requiredString(request.body.purchaseId, 'purchaseId');
   const token = String(request.body.token || '');
   const expected = ticketToken(purchaseId);
   const valid = token.length === expected.length
     && crypto.timingSafeEqual(Buffer.from(token), Buffer.from(expected));
-  if (!valid) throw httpError('Tohle není platná vstupenka Team VYS.', 400);
+  if (!valid) throw httpError('Tohle není platná vstupenka.', 400);
 
   const { data: purchase, error } = await supabase
     .from('parent_purchases')
-    .select('id,product_id,participant_id,participant_name,type,title,amount,price_label,place,status,paid_at,event_date')
+    .select('id,org_id,product_id,participant_id,participant_name,type,title,amount,price_label,place,status,paid_at,event_date')
     .eq('id', purchaseId)
     .maybeSingle();
   if (error) throw error;
   if (!purchase) throw httpError('Vstupenka nenalezena.', 404);
+  // Odpověď nese zdravotní údaje a telefon na rodiče — vidí je jen tým klubu, který akci pořádá.
+  if ((purchase.org_id || VYS_ORG_ID) !== await profileOrgId(profile.id)) {
+    throw httpError('Tahle vstupenka patří jinému klubu.', 403);
+  }
 
   const [participantRes, docsRes] = await Promise.all([
     purchase.participant_id
@@ -8741,13 +8756,9 @@ function documentSlotFromRow(row) {
   };
 }
 
-function validateDocumentSlotActivity(activityType, orgId) {
+function validateDocumentSlotActivity(activityType) {
   if (!DOCUMENT_SLOT_ACTIVITY_TYPES.includes(activityType)) {
     throw httpError('Neplatný typ aktivity. Povolené: Kroužek, Tábor, Workshop.', 400);
-  }
-  // Workshops are a VYS-only activity.
-  if (activityType === 'Workshop' && orgId !== VYS_ORG_ID) {
-    throw httpError('Workshopy s youtuberem může spravovat pouze organizace Team VYS.', 403);
   }
 }
 
@@ -8779,7 +8790,7 @@ app.post('/api/admin/document-slots', asyncRoute(async (request, response) => {
   const orgId = await adminOrgId(profile);
 
   const activityType = requiredString(request.body.activityType, 'typ aktivity');
-  validateDocumentSlotActivity(activityType, orgId);
+  validateDocumentSlotActivity(activityType);
 
   const label = requiredString(request.body.label, 'název pole');
   const description = optionalString(request.body.description);
