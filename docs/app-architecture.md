@@ -877,6 +877,8 @@ a vrátí odkaz na formulář u Stripu. Stav: `GET /api/orgs/connect/status`. Do
   (`notifyPlatformStripeProblem`, pro každou adresu nejvýš jednou za 12 h). **Naostro to k 14. 12. nikdo nevyzkoušel** —
   živý zkušební účet s plným dashboardem nejde přes API smazat.
 - Jen pro Team VYS zůstává: Meta pixel/CAPI, sourozenecká sleva, dárkové poukazy.
+- **Meta CAPI jen se souhlasem (15. 12. 2026):** webová appka posílá u platby `adConsent` (cookie lišta = „Přijmout vše“), server
+  ho uloží do metadat platby (`ad_consent`) a bez něj Metě neodešle nic. Telefon a starší appky souhlas nemají, tedy nic.
 
 **Výplaty trenérům klubu jdou z jeho Stripu, ne přes Team VYS (David, 14. 12. 2026).** U Team VYS je
 platformou jeho vlastní účet a trenéři jsou jeho podúčty; klub to má stejně na svém účtu. Stripe platformě

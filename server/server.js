@@ -1628,8 +1628,11 @@ function purchaseRowFromPaymentIntent(paymentIntent, metadata, status = 'Čeká 
 // event_id = payment intent id — appka posílá browser Purchase se stejným id,
 // Meta je dedupuje. Bez tokenu v env je to no-op; chyba nikdy neshodí webhook.
 const META_PIXEL_ID = '1729085625407355';
-async function safelySendMetaPurchaseEvent(purchase, receiptEmail) {
+// Jen se souhlasem z cookie lišty webové appky (`ad_consent` v metadatech platby). Platba z telefonu,
+// ze starší appky nebo po odmítnutí ho nemá a Metě se neposílá nic — slibují to zásady ochrany údajů.
+async function safelySendMetaPurchaseEvent(purchase, receiptEmail, metadata) {
   try {
+    if (metadata?.ad_consent !== '1') return;
     const token = process.env.META_CAPI_ACCESS_TOKEN;
     if (!token || !purchase?.stripe_payment_intent_id) return;
     // Pixel patří Team VYS — nákupy rodičů jiných klubů do něj neposíláme.
@@ -1727,7 +1730,7 @@ async function finalizePaymentIntent(paymentIntent, { sourceOrgId = null } = {})
   }
   if (existingPurchase?.status !== 'Zaplaceno') {
     await safelySendPaymentConfirmationEmail(data, metadata.receipt_email || paymentIntent.receipt_email);
-    await safelySendMetaPurchaseEvent(data, metadata.receipt_email || paymentIntent.receipt_email);
+    await safelySendMetaPurchaseEvent(data, metadata.receipt_email || paymentIntent.receipt_email, metadata);
   }
   return data;
 }
@@ -4912,6 +4915,7 @@ app.post('/api/payments/membership-subscription', asyncRoute(async (request, res
     price_label: product.price_label || `${amount} Kč`,
     org_id: orgId,
     receipt_email: receiptEmail || '',
+    ad_consent: request.body.adConsent === true ? '1' : '',
   };
 
   const session = await orgStripe.checkout.sessions.create({
@@ -5112,7 +5116,8 @@ async function handleMembershipInvoicePaid(invoice, stripeClient, sourceOrgId = 
 
   if (existing?.status !== 'Zaplaceno') {
     await safelySendPaymentConfirmationEmail(purchase, metadata.receipt_email || invoice.customer_email);
-    await safelySendMetaPurchaseEvent(purchase, metadata.receipt_email || invoice.customer_email);
+    // Automatické obnovy už ne: souhlas dal rodič u první platby a mezitím ho mohl odvolat.
+    if (invoice.billing_reason === 'subscription_create') await safelySendMetaPurchaseEvent(purchase, metadata.receipt_email || invoice.customer_email, metadata);
   }
   return true;
 }
@@ -5783,6 +5788,7 @@ app.post('/api/payments/payment-intent', asyncRoute(async (request, response) =>
     ...purchaseTerm(product),
     training_days: trainingDays ? trainingDays.join(',') : '',
     extra_places: extraPlaces ? extraPlaces.join('|') : '',
+    ad_consent: request.body.adConsent === true ? '1' : '',
   };
 
   const { orgStripe: piOrgStripe, orgName: piOrgName, stripeAccount: piStripeAccount } = await getProductOrgStripe(product);
