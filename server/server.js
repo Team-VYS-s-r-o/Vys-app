@@ -16602,7 +16602,7 @@ const CHAT_BODY_MAX = 2000;
 const CHAT_MESSAGES_LIMIT = 200;
 const CHAT_RATE_PER_MINUTE = 20;
 const CHAT_PARENT_SUPPORT_SUBTITLE = 'Platby, permanentka, účet';
-const CHAT_COACH_SUPPORT_SUBTITLE = 'Rozvrh, výplata, dokumenty';
+const CHAT_COACH_SUPPORT_SUBTITLE = 'Rozvrh, docházka, výplata';
 // Podpora má místo fotky logo klubu. Klub si ho nahrává v adminu (organizations.logo_url),
 // Team VYS ho tam nemá a jeho kočku vydává web appky.
 const CHAT_VYS_LOGO_URL = 'https://app.aplikacevys.cz/pwa/icon-192.png';
@@ -17393,7 +17393,7 @@ app.get('/api/chat/overview', asyncRoute(async (request, response) => {
 
   if (actor.role === 'coach') {
     const placeMap = await chatCoachPlaceMap(actor.orgId);
-    const [wards, conversationsRes] = await Promise.all([
+    const [wards, conversationsRes, [forgotten]] = await Promise.all([
       chatCoachWards(actor.id, actor.orgId, placeMap),
       supabase
         .from('chat_conversations')
@@ -17401,11 +17401,16 @@ app.get('/api/chat/overview', asyncRoute(async (request, response) => {
         .eq('org_id', actor.orgId)
         .in('kind', ['coach', 'coach_support'])
         .eq('coach_profile_id', actor.id)
-        .not('last_message_at', 'is', null)
         .order('last_message_at', { ascending: false }),
+      forgottenRows((query) => query.eq('org_id', actor.orgId).eq('coach_id', actor.id).order('created_at', { ascending: false }).limit(1)),
     ]);
     if (conversationsRes.error) throw conversationsRes.error;
-    const rows = conversationsRes.data || [];
+    // Zapomenutou docházku má trenér v konverzaci s podporou (forgottenMessages), takže i tady může být poslední.
+    const withClub = (conversationsRes.data || []).find((row) => row.kind === 'coach_support');
+    if (withClub && forgotten && !(Date.parse(withClub.last_message_at) > Date.parse(forgotten.created_at))) {
+      Object.assign(withClub, { last_message_at: forgotten.created_at, last_message_preview: forgottenText(forgotten.lesson_date), last_sender_role: 'coach' });
+    }
+    const rows = (conversationsRes.data || []).filter((row) => row.last_message_at);
     const extras = await chatListExtras(rows.filter((row) => row.kind === 'coach'), actor);
     const support = { title: `Podpora · ${org.name}`, subtitle: CHAT_COACH_SUPPORT_SUBTITLE, orgName: org.name, who: '', photoUrl: org.logoUrl };
     const conversations = rows.map((row) => chatPublicConversation(row, actor, row.kind === 'coach_support'
@@ -17671,19 +17676,26 @@ app.get('/api/chat/conversations/:id', asyncRoute(async (request, response) => {
   // Otevření = přečteno (admin v dohledu nic neoznačuje, konverzace není jeho).
   if (request.query.peek !== '1') await chatMarkRead(conversation, actor);
 
+  const messages = (messageRows || []).reverse().map((row) => ({
+    id: row.id,
+    senderRole: row.sender_role,
+    senderName: row.sender_name,
+    body: row.body,
+    createdAt: row.created_at,
+    mine: actor.role === 'admin' ? row.sender_role === 'admin' : row.sender_profile_id === actor.id,
+  }));
+  if (conversation.kind === 'coach_support' && actor.role === 'coach') {
+    // Když se starší zprávy nevešly, nepatří sem ani starší žádosti.
+    messages.push(...await forgottenMessages(conversation, actor, messages.length === CHAT_MESSAGES_LIMIT ? messages[0].createdAt : null));
+    messages.sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
+  }
+
   response.json({
     conversation: chatPublicConversation(conversation, actor, { title: context.title, subtitle: context.subtitle }),
     context,
     canWrite: writeState.canWrite,
     readOnlyReason: writeState.reason,
-    messages: (messageRows || []).reverse().map((row) => ({
-      id: row.id,
-      senderRole: row.sender_role,
-      senderName: row.sender_name,
-      body: row.body,
-      createdAt: row.created_at,
-      mine: actor.role === 'admin' ? row.sender_role === 'admin' : row.sender_profile_id === actor.id,
-    })),
+    messages,
   });
 }));
 
@@ -17904,9 +17916,10 @@ app.post('/api/chat/conversations/:id/messages/:messageId/block', asyncRoute(asy
 // ─────────────────────────────────────────────────────────────────────────────
 // Tabulka coach_attendance_requests (migrace 20261215180000). David 15. 12. 2026: trenér vybere
 // jen datum, správce i koordinátor uvidí hotovou zprávu a mají ji odděleně, ať se jim neplete
-// mezi ostatní. Správce ji má v Chatu v záložce Docházka, koordinátor v Trenérech (jen trenéry
-// svého kraje a s oprávněním forgotten_attendance). Patří k modulu chatu: bez něj by ji v adminu
-// nebylo kde vyřídit.
+// mezi ostatní. Trenér ji posílá z konverzace s podporou a jen on ji tam taky vidí (i jak dopadla).
+// Správce ji má v Chatu v záložce Docházka, koordinátor v Trenérech (jen trenéry svého kraje
+// a s oprávněním forgotten_attendance). Patří k modulu chatu: bez něj by ji trenér neměl odkud
+// poslat ani správce kde vyřídit.
 // Kde a v kolik trenér ten den trénoval, dohledá server z rozvrhu (products + coach_sessions +
 // jednodenní zástupy). Doplnění zapíše stejný řádek docházky, jaký by si trenér zapsal sám.
 const FORGOTTEN_MAX_DAYS = 100;
@@ -18122,16 +18135,45 @@ function forgottenForCoach(row) {
   };
 }
 
+// Žádosti do konverzace trenéra s podporou. V chat_messages nejsou, klub by je měl mezi ostatními zprávami.
+async function forgottenMessages(conversation, actor, since) {
+  const rows = await forgottenRows((query) => {
+    const mine = query.eq('org_id', conversation.org_id).eq('coach_id', actor.id).order('created_at', { ascending: false }).limit(CHAT_MESSAGES_LIMIT);
+    return since ? mine.gte('created_at', since) : mine;
+  });
+  return rows.map((row) => ({
+    id: row.id,
+    senderRole: 'coach',
+    senderName: actor.name,
+    body: forgottenText(row.lesson_date),
+    createdAt: row.created_at,
+    mine: true,
+    attendance: forgottenForCoach(row),
+  }));
+}
+
+// Otevřená appka trenéra i admin poslouchají změny konverzací (Supabase Realtime), o tabulce žádostí nevědí.
+// Uložení konverzace beze změny jim řekne, ať se načtou znovu. Vrací její id, nebo null, když ještě není.
+async function forgottenAnnounce(orgId, coachId) {
+  const { data, error } = await supabase
+    .from('chat_conversations')
+    .update({ kind: 'coach_support' })
+    .eq('org_id', orgId)
+    .eq('kind', 'coach_support')
+    .eq('coach_profile_id', coachId)
+    .select('id');
+  if (error) console.error('Forgotten attendance announce failed:', error.message);
+  return data?.[0]?.id || null;
+}
+
 async function forgottenClub(orgId) {
   return (await chatOrgs([orgId])).get(orgId) || null;
 }
 
 async function forgottenCoach(request) {
-  requireServices();
-  const profile = await requireCoach(request);
-  if (profile.role !== 'coach') throw httpError('Zapomenutou docházku posílá jen trenér za sebe.', 403);
-  const orgId = profile.org_id || VYS_ORG_ID;
-  return { id: profile.id, name: profile.name || 'Trenér', orgId, club: await forgottenClub(orgId) };
+  const actor = await chatActor(request);
+  if (actor.role !== 'coach') throw httpError('Zapomenutou docházku posílá jen trenér za sebe.', 403);
+  return { ...actor, club: await forgottenClub(actor.orgId) };
 }
 
 // Kdo žádosti vyřizuje: správce v celém klubu, koordinátor s oprávněním jen na místech svého kraje.
@@ -18173,12 +18215,20 @@ async function forgottenCoordinators(orgId, row) {
   return recipients;
 }
 
+// Podklady pro kalendář: odkdy dokdy jde den vybrat, co už čeká u klubu a které dny zapsané jsou.
 app.get('/api/coach/forgotten-attendance', asyncRoute(async (request, response) => {
   const coach = await forgottenCoach(request);
-  const rows = coach.club?.enabled
-    ? await forgottenRows((query) => query.eq('coach_id', coach.id).gte('lesson_date', pragueDayKey(new Date(), -FORGOTTEN_MAX_DAYS)).order('created_at', { ascending: false }).limit(60))
-    : [];
-  response.json({ enabled: Boolean(coach.club?.enabled), today: pragueDayKey(), from: pragueDayKey(new Date(), -FORGOTTEN_MAX_DAYS), requests: rows.map(forgottenForCoach) });
+  const enabled = Boolean(coach.club?.enabled);
+  const from = pragueDayKey(new Date(), -FORGOTTEN_MAX_DAYS);
+  const [rows, records] = enabled
+    ? await Promise.all([
+      forgottenRows((query) => query.eq('coach_id', coach.id).gte('lesson_date', from).order('created_at', { ascending: false }).limit(60)),
+      // Zápis nemůže vzniknout dřív než samotný trénink.
+      chatAllRows(() => supabase.from('coach_attendance_records').select('id,date_text,place').eq('coach_id', coach.id).gte('created_at', from)),
+    ])
+    : [[], []];
+  const recorded = records.map((record) => ({ day: forgottenRecordDay(record), place: record.place })).filter(({ day }) => day && day >= from);
+  response.json({ enabled, today: pragueDayKey(), from, requests: rows.map(forgottenForCoach), recorded });
 }));
 
 app.post('/api/coach/forgotten-attendance', asyncRoute(async (request, response) => {
@@ -18212,6 +18262,7 @@ app.post('/api/coach/forgotten-attendance', asyncRoute(async (request, response)
   }
   if (error) throw error;
 
+  await forgottenAnnounce(coach.orgId, coach.id);
   try {
     const recipients = [...await chatClubAdmins(coach.orgId), ...await forgottenCoordinators(coach.orgId, row)];
     await sendExpoPushToProfiles(recipients, `${coach.name} · zapomenutá docházka`, forgottenText(isoDay), { type: 'forgotten-attendance' });
@@ -18233,6 +18284,7 @@ app.delete('/api/coach/forgotten-attendance/:id', asyncRoute(async (request, res
     .select('id');
   if (error) throw error;
   if ((data || []).length === 0) throw httpError('Tuhle zprávu už klub vyřídil, zpátky ji vzít nejde.', 409);
+  await forgottenAnnounce(coach.orgId, coach.id);
   response.json({ ok: true });
 }));
 
@@ -18338,6 +18390,7 @@ app.post('/api/staff/forgotten-attendance/:id/resolve', asyncRoute(async (reques
     }
   }
 
+  const conversationId = await forgottenAnnounce(orgId, row.coach_id);
   try {
     const dayText = forgottenDay(row.lesson_date);
     const hoursByPlace = new Map();
@@ -18346,7 +18399,8 @@ app.post('/api/staff/forgotten-attendance/:id/resolve', asyncRoute(async (reques
     const [title, body] = action === 'dismiss'
       ? ['Docházka se nedoplnila', `Za ${dayText} ti ji klub nezapsal. Kdyby to byl omyl, napiš podpoře klubu.`]
       : ['Docházka je doplněná', recorded ? `Za ${dayText} máš zapsáno: ${recorded}.` : `Za ${dayText} už zápis máš.`];
-    await sendExpoPushToProfiles([row.coach_id], title, body, { type: 'forgotten-attendance' });
+    // Klepnutí otevře konverzaci s podporou, kde je žádost i s tím, jak dopadla.
+    await sendExpoPushToProfiles([row.coach_id], title, body, { type: 'chat', conversationId });
   } catch (pushError) {
     console.error('Forgotten attendance push failed:', pushError?.message || pushError);
   }
