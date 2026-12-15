@@ -4326,24 +4326,26 @@ function locationSlug(place) {
   return slug || 'bez-lokality';
 }
 
+// Kdo smí docházku dětí zapsat zpětně nebo smazat: admin ve svém klubu kdekoli,
+// koordinátor s povolením jen na místech svého kraje (`regionPlaces`).
+async function requireChildAttendanceEditor(request) {
+  const actor = await requireStaff(request, { coordinator: true });
+  if (actor.role === 'admin') {
+    return { actor, orgId: await adminOrgId(actor), regionPlaces: null };
+  }
+  if (actor.role !== 'coordinator') {
+    throw httpError('Docházku dětí může zpětně zapsat nebo smazat jen admin nebo koordinátor.', 403);
+  }
+  const coordinator = await requireCoordinator(request);
+  if (coordinator.permissions.backdated_child_attendance === false) {
+    throw httpError('Zpětné úpravy docházky dětí ti admin vypnul.', 403);
+  }
+  return { actor, orgId: coordinator.orgId, regionPlaces: await coordinatorRegionPlaces(coordinator) };
+}
+
 app.post('/api/staff/child-attendance/backdated', asyncRoute(async (request, response) => {
   requireServices();
-  const actor = await requireStaff(request, { coordinator: true });
-
-  let actorOrgId = null;
-  let regionPlaces = null; // koordinátor jen svůj kraj, admin kdekoli
-  if (actor.role === 'admin') {
-    actorOrgId = await adminOrgId(actor);
-  } else if (actor.role === 'coordinator') {
-    const coordinator = await requireCoordinator(request);
-    if (coordinator.permissions.backdated_child_attendance === false) {
-      throw httpError('Zpětné zapisování docházky ti admin vypnul.', 403);
-    }
-    actorOrgId = coordinator.orgId;
-    regionPlaces = await coordinatorRegionPlaces(coordinator);
-  } else {
-    throw httpError('Zpětně zapisovat docházku může jen admin nebo koordinátor.', 403);
-  }
+  const { actor, orgId: actorOrgId, regionPlaces } = await requireChildAttendanceEditor(request);
 
   const participantId = requiredString(request.body.participantId, 'participantId');
   const location = requiredString(request.body.location, 'lokalita');
@@ -4493,6 +4495,37 @@ app.post('/api/staff/child-attendance/backdated', asyncRoute(async (request, res
     passFound: Boolean(pass),
     entriesLeft,
   });
+}));
+
+// Smazání špatného zápisu (dítě na tréninku nebylo, nebo se zapsalo jiné). Všechno, co zápis
+// udělal — vstup, docházku i oznámení rodiči — vrací najednou `teamvys_remove_child_attendance`.
+app.post('/api/staff/child-attendance/remove', asyncRoute(async (request, response) => {
+  requireServices();
+  const { actor, orgId, regionPlaces } = await requireChildAttendanceEditor(request);
+  const recordId = requiredString(request.body.recordId, 'recordId');
+  const childName = requiredString(request.body.childName, 'childName');
+
+  const { data: record, error: recordError } = await supabase
+    .from('child_attendance_records')
+    .select('location')
+    .eq('id', recordId)
+    .eq('org_id', orgId)
+    .maybeSingle();
+  if (recordError) throw recordError;
+  if (!record) throw httpError('Tenhle zápis už tu není.', 404);
+  if (regionPlaces && !regionPlaces.has(record.location)) throw httpError('Tohle místo nepatří do tvého kraje.', 403);
+
+  const { data: result, error } = await supabase.rpc('teamvys_remove_child_attendance', {
+    p_record_id: recordId,
+    p_child_name: childName,
+    p_org_id: orgId,
+    p_actor_id: actor.id,
+    p_actor_label: actor.role === 'coordinator' ? 'koordinátor' : 'admin',
+  });
+  if (error) throw error;
+  if (result?.status !== 'removed') throw httpError('Tenhle zápis už tu není.', 404);
+
+  response.json({ ok: true, entryReturned: result.entryReturned, entriesLeft: result.entriesLeft });
 }));
 
 // ─── E-mail rodiči po naskenování zvládnutého triku ──────────────────────────

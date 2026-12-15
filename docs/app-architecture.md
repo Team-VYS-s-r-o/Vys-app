@@ -58,7 +58,7 @@ docs/          dokumentace (tenhle soubor, nfc-karticka-zaloha.md)
 | `requireAdmin()` | `app_profiles.role = 'admin'` |
 | `requireParentOrAdmin()` | admin, parent, participant |
 | `requireStaff()` | admin, coach **se schváleným** `coach_profiles.approval_status` |
-| `requireStaff(request, { coordinator: true })` | navíc koordinátor; jen tam, kde si endpoint hned potom ohlídá kraj přes `requireCoordinator()` a `coordinatorRegionPlaces()` (zpětný zápis docházky dítěte, děti po zkoušce bez platby) |
+| `requireStaff(request, { coordinator: true })` | navíc koordinátor; jen tam, kde si endpoint hned potom ohlídá kraj přes `requireCoordinator()` a `coordinatorRegionPlaces()` (zpětný zápis a smazání docházky dítěte přes `requireChildAttendanceEditor()`, děti po zkoušce bez platby) |
 | `requireCoordinator()` | koordinátor s přiřazeným krajem a zapnutým modulem Koordinátoři; vrací `region` a `permissions` |
 | `requireSuperAdminUser()` | admin, jehož e-mail = `SUPER_ADMIN_EMAIL` |
 | `adminOrgId()` | vrátí `app_profiles.org_id`, fallback `VYS_ORG_ID` |
@@ -575,6 +575,14 @@ kartičky. `teamvys_update_nfc_settings()` / `teamvys_update_org_name()` — zá
     and has_function_privilege('anon', oid, 'execute');` — vedle triggerů jen pomocné `teamvys_is_*`, `teamvys_app_role`,
     `teamvys_org_match`, `teamvys_actor_in_org`, `teamvys_user_org_ids`, `teamvys_klubicka_my_rank`,
     `teamvys_public_organizations` (výběr klubu při registraci) a `teamvys_claim_qr_trick` (sama vrátí `not-authenticated`).
+36. **Docházku dítěte nemazat ručně v tabulce, jen přes `teamvys_remove_child_attendance`** (migrace
+    `20261215130000_remove_child_attendance.sql`, endpoint `POST /api/staff/child-attendance/remove` s `recordId` a `childName`;
+    admin ve svém klubu, koordinátor na místech svého kraje s oprávněním `backdated_child_attendance`). Jeden zápis totiž mění
+    pět míst: záznam lekce, vstup na permanentce (i `manual_entries` a „naposledy načteno"), `participants.attendance_done`
+    (klubíčka), oznámení v `parent_notifications` (z něj se rodiči skládá docházka) a deník. Funkce vrací všechno najednou
+    pod zámkem, druhé volání skončí jako `not-found`. Záznam lekce si nepamatuje, ze které permanentky se vstup odečetl,
+    a ruční nebo zpětný zápis bez platné permanentky neodečetl nic; funkce to pozná podle času posledního načtení, jinak
+    podle počtu zápisů a odečtených vstupů dítěte, a vstup pak nevrací. Kdo co smazal: `nfc_scan_log`, `status = 'removed'`.
 
 ## 7. Deploy — rychlá tabulka
 
