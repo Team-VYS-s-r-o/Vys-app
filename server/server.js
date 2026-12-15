@@ -16671,7 +16671,7 @@ function chatDateLabel(date) {
 // Místa, kde trenéři klubu trénují: Map(id trenéra → Set(místo)). Jen schválení trenéři.
 async function chatCoachPlaceMap(orgId) {
   const [productsRes, sessionsRes, coachesRes] = await Promise.all([
-    supabase.from('products').select('place,coach_ids').eq('org_id', orgId),
+    supabase.from('products').select('place,city,venue,coach_ids').eq('org_id', orgId),
     supabase.from('coach_sessions').select('coach_id,city,venue').eq('org_id', orgId),
     supabase.from('coach_profiles').select('id,assigned_courses').eq('org_id', orgId).eq('approval_status', 'approved'),
   ]);
@@ -16684,8 +16684,12 @@ async function chatCoachPlaceMap(orgId) {
     if (!product.place) continue;
     for (const coachId of product.coach_ids || []) places.get(coachId)?.add(product.place);
   }
+  // Rozvrh má město z kroužku, v názvu místa ale může být jiné (Jesenice · ZŠ Zdiměřice). Je to jedno místo, ne dvě.
+  const known = new Set((productsRes.data || []).map((product) => product.place));
+  const renamed = new Map((productsRes.data || []).filter((product) => product.place).map((product) => [`${product.city} · ${product.venue}`, product.place]));
   for (const session of sessionsRes.data || []) {
-    if (session.city && session.venue) places.get(session.coach_id)?.add(`${session.city} · ${session.venue}`);
+    const place = `${session.city} · ${session.venue}`;
+    if (session.city && session.venue) places.get(session.coach_id)?.add(known.has(place) ? place : renamed.get(place) || place);
   }
   return places;
 }
