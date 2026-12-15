@@ -1894,6 +1894,12 @@ async function nfcOrgSettings(orgId) {
   return data;
 }
 
+// Lístek na workshop nebo tábor leží ve stejné tabulce jako permanentky, ale na kroužek s ním jít nejde:
+// nepočítá se mezi vstupy a docházka ho neodečítá. V databázi to hlídají i funkce pro docházku.
+function isTicketPass(pass) {
+  return pass.pass_kind === 'workshop' || pass.pass_kind === 'camp';
+}
+
 async function participantHasActiveCoursePass(participantId) {
   const { data, error } = await supabase
     .from('digital_passes')
@@ -3296,10 +3302,19 @@ app.get('/api/parent/coaches', asyncRoute(async (request, response) => {
   const coachIds = Array.from(new Set((productRows || []).flatMap((p) => p.coach_ids || []).filter(Boolean)));
   if (coachIds.length === 0) { response.json({ coaches: [] }); return; }
 
+  // Zamítnutý nebo pozastavený trenér může u kroužku zůstat přiřazený, rodič ho ale nevidí (stejně jako na webu).
+  const { data: approvedRows, error: approvedError } = await supabase
+    .from('coach_profiles')
+    .select('id')
+    .eq('approval_status', 'approved')
+    .in('id', coachIds);
+  if (approvedError) throw approvedError;
+  const approvedIds = (approvedRows || []).map((row) => row.id);
+
   const { data: profileRows, error: profileError } = await supabase
     .from('app_profiles')
     .select('id,name')
-    .in('id', coachIds);
+    .in('id', approvedIds);
   if (profileError) throw profileError;
 
   const namesById = new Map((profileRows || []).map((p) => [p.id, p.name]));
@@ -4567,6 +4582,7 @@ app.post('/api/staff/child-attendance/backdated', asyncRoute(async (request, res
 
   const extraCourses = Array.isArray(participant.extra_courses) ? participant.extra_courses : [];
   const usable = (passes || [])
+    .filter((pass) => !isTicketPass(pass))
     .filter((pass) => pass.location === location || extraCourses.includes(location))
     .filter((pass) => (pass.pass_kind === 'membership'
       ? String(pass.expires_at || '') >= isoDay
@@ -10771,8 +10787,9 @@ function coachIdList(value) {
   return Array.isArray(value) ? Array.from(new Set(value.filter((item) => typeof item === 'string' && item.trim()))) : null;
 }
 
-// Kdo se ke kroužku nebo workshopu zapsal sám v aplikaci a nikdo ho nepřiřadil: Map(produkt → [trenér]).
-// Do products.coach_ids se takový trenér nepíše, protože odtud se jména ukazují rodičům a na webu.
+// Kdo se ke kroužku nebo workshopu zapsal sám v aplikaci a přiřazený není: Map(produkt → [trenér]).
+// Zápis v aplikaci schváleného trenéra rovnou přiřadí (databáze, teamvys_coach_signed_session), takže tu
+// zbyde jen výjimka: zapsal se dřív, než kroužek na tom místě a čase vznikl. Rodiče ho uvidí, až ho někdo přiřadí.
 async function signedCoachesByProduct(orgId) {
   const { data, error } = await supabase.rpc('teamvys_signed_coaches', { p_org_id: orgId });
   if (error) throw error;
@@ -14088,7 +14105,7 @@ app.post('/api/game/daily-spin', asyncRoute(async (request, response) => {
     .order('created_at', { ascending: false })
     .limit(10);
   for (const pass of passes || []) {
-    if (pass.pass_kind === 'membership') continue;
+    if (pass.pass_kind === 'membership' || isTicketPass(pass)) continue;
     if (Number(pass.total_entries || 0) > Number(pass.used_entries || 0)) { activePass = pass; break; }
   }
 
@@ -14205,7 +14222,7 @@ app.post('/api/game/vouchers/:id/activate', asyncRoute(async (request, response)
     .order('created_at', { ascending: false })
     .limit(10);
   for (const pass of passes || []) {
-    if (pass.pass_kind === 'membership') continue;
+    if (pass.pass_kind === 'membership' || isTicketPass(pass)) continue;
     if (Number(pass.total_entries || 0) > Number(pass.used_entries || 0)) { activePass = pass; break; }
   }
   if (!activePass) throw httpError('Nemáš aktivní permanentku, na kterou by šel vstup přidat.', 400);
@@ -16338,10 +16355,11 @@ async function runPassReminders({ dryRun = false, onlyPassId = null } = {}) {
   // Bez SMTP se neposílá e-mail, ale zpráva do aplikace a push odejdou dál.
   const emailer = paymentEmailer();
 
-  const { data: passes, error } = await supabase
+  const { data: passRows, error } = await supabase
     .from('digital_passes')
     .select('id,participant_id,holder_name,title,location,total_entries,used_entries,expires_at,org_id,product_id,pass_kind');
   if (error) throw error;
+  const passes = (passRows || []).filter((pass) => !isTicketPass(pass));
 
   const now = new Date();
   const results = { candidates: 0, sent: 0, inApp: 0, alreadySent: 0, alreadyRenewed: 0, noEmail: 0, noRecipient: 0, failed: 0, details: [] };
@@ -16738,7 +16756,7 @@ async function chatChildSummaries(rows) {
   const passes = await chatSelectIn('digital_passes', 'participant_id,total_entries,used_entries,expires_at,pass_kind', 'participant_id', rows.map((row) => row.id));
   const passesByChild = new Map();
   for (const pass of passes) {
-    if (pass.pass_kind === 'workshop') continue;
+    if (isTicketPass(pass)) continue;
     const list = passesByChild.get(pass.participant_id) || [];
     list.push(pass);
     passesByChild.set(pass.participant_id, list);
