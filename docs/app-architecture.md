@@ -485,7 +485,8 @@ kartičky. `teamvys_update_nfc_settings()` / `teamvys_update_org_name()` — zá
    podmínky znovu potvrdit všichni, a až když v telefonech nejsou appky do 1.0.15: ty znají jen `2026-10-06`
    a porovnávají na přesnou shodu, takže by se web a telefon přetahovaly.
 10. **Nativní buildy zaostávají za webem.** `npm run deploy:web` nasadí web okamžitě,
-    ale appka ve storech má pořád starý kód, dokud neproběhne `eas build`.
+    ale telefony mají pořád starý kód, dokud do nich neodejde úprava (`npm run update:phones`, od verze 1.0.16)
+    nebo neproběhne `eas build`. Co kdy stačí: sekce 7, „Úprava do telefonů, nebo nové sestavení“.
 11. **`teamvys_org_match(org_id)` vrací pro nepřihlášeného TRUE** (`auth.uid() is null`).
     Policy typu `using (true AND teamvys_org_match(org_id))` nebo policy bez `to authenticated`
     (tj. pro roli `public`) proto pustí kohokoli s anon klíčem. Takhle do 21. 11. 2026 unikaly
@@ -688,7 +689,8 @@ kartičky. `teamvys_update_nfc_settings()` / `teamvys_update_org_name()` — zá
 | teamvys.cz | totéž z kořene repa (auto-deploy nejede) | `vys-web` |
 | Admin | `cd ~/Desktop/aplikacevys.cz && npm run build && npx vercel --prod --yes` | `aplikacevys-web` |
 | Web appka | `cd ~/Desktop/vys-aplikace && npm run deploy:web` | `vys-expo-web-export` |
-| Store buildy | `npx eas-cli@latest build --platform all --profile production --non-interactive --auto-submit-with-profile alpha --no-wait` (Node 22+) | — |
+| Úprava do telefonů | `cd ~/Desktop/vys-aplikace && npm run update:phones -- "Co se mění"` (od verze 1.0.16) | — |
+| Store buildy | `npm install`, pak `npx eas-cli@latest build --platform all --profile production --non-interactive --auto-submit-with-profile alpha --no-wait` (Node 22+) | — |
 
 **Domény, které jen přesměrovávají** (koupené 10. 12. 2026 u WEDOSu, DNS míří na Vercel): parkourtabory.cz → `/tabory`,
 parkourworkshopy.cz → `/workshopy`, parkourlekce.cz a parkourkruzky.sk → `/krouzky`, teamvys.sk → teamvys.cz (cesta zůstává).
@@ -698,6 +700,23 @@ aplikaciavys.sk → www.aplikacevys.cz je doménový redirect v projektu `aplika
 
 Web appka má veřejnou URL **`https://app.aplikacevys.cz`**. Odkazy nehardcodovat —
 používat `lib/app-urls.ts` (`webAppUrl()`), jinak uživatel po návratu z Stripe přijde o session.
+
+### Úprava do telefonů, nebo nové sestavení (od 16. 12. 2026)
+
+Appka má Expo úpravy (EAS Update, balíček `expo-updates`, kanál `production`). Telefon si úpravu stáhne na pozadí
+při spuštění nebo po návratu po víc než 10 minutách a použije ji **až při dalším spuštění**. Verze 1.0.15 a starší
+úpravy přijmout neumí.
+
+- **Stačí úprava:** obrazovky, texty, barvy, logika, volání serveru, obrázky a zvuky načítané kódem, balíčky čistě v JavaScriptu.
+- **Je potřeba nové sestavení:** nativní balíček (přidat, odebrat, zvednout verzi), oprávnění a jejich texty, ikona,
+  úvodní obrazovka, pluginy v `app.json`, verze Expo SDK nebo React Native, `build` v `eas.json`.
+- **Rozhodne `npm run update:check`:** porovná otisk nativního základu (`runtimeVersion` = `fingerprint`, pravidla ve
+  `fingerprint.config.js`) s hotovými sestaveními. Do telefonu s jiným otiskem se úprava nedostane.
+- **Vrácení poslední úpravy:** `npm run update:undo`. Telefony dostanou předchozí úpravu, a když žádná nebyla, verzi z obchodu.
+- **Úprava odnese celý `main`.** Když nová obrazovka potřebuje nový endpoint nebo sloupec, nasadit nejdřív server a migraci.
+  Server musí dál rozumět i starší appce: úprava se projeví až při druhém otevření a verze 1.0.15 ji nedostane vůbec.
+
+Pasti (holé `eas update`, druhé vrácení, nativní změna v `main`) jsou ve `vys-aplikace/CLAUDE.md`, sekce „Úpravy rovnou do telefonů“.
 
 ### Git push (token z Keychainu)
 
@@ -893,7 +912,7 @@ v bloku „Příspěvky od nadací“, tabulka `foundation_requests` (migrace `2
   - v pokladně pod Zaplatit je odkaz `components/payment/foundation-request.tsx` (formulář, napojený v `checkout-sheet(.web).tsx`);
   - v Platbách je karta `components/parent/foundation-requests-card.tsx`;
   - nákupy `foundation-*` nemají pojišťovnu ani storno a nepočítají se do „Uhrazeno“.
-  - EAS Update tam není, takže na telefony se to dostane až s dalším buildem v obchodech.
+  - v telefonech je to od verze 1.0.14.
 - **Chybí:**
   - ruční zápis žádosti, kterou rodina podala rovnou u Patrona (bez naší appky);
   - automatické párování plateb z banky (Air Bank nemá API, cesta je Fio);
