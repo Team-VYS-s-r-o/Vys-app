@@ -17636,9 +17636,17 @@ async function chatPost(conversation, actor, body) {
   return message;
 }
 
+// Pod jakým jménem člověk ve skupině píše. Správce má někdy místo jména jen začátek e-mailu („novak85“),
+// což by rodičům nic neřeklo, a tak se podepíše jménem klubu.
+async function chatGroupSenderName(conversation, actor) {
+  if (actor.role !== 'admin' || !/^\S*[\d@._]\S*$/.test(actor.name.trim())) return actor.name;
+  return (await chatOrgs([conversation.org_id])).get(conversation.org_id)?.name || 'Klub';
+}
+
 // Zpráva do skupiny místa. Členové se počítají teď, takže ji dostane i rodič, který se přihlásil před chvílí,
 // a nedostane ten, jehož dítě už na místo nechodí.
 async function chatPostToGroup(conversation, actor, group, body) {
+  const senderName = await chatGroupSenderName(conversation, actor);
   const roles = new Map([
     ...group.coachIds.map((id) => [id, 'coach']),
     ...Array.from(group.parents.keys(), (id) => [id, 'parent']),
@@ -17656,7 +17664,7 @@ async function chatPostToGroup(conversation, actor, group, body) {
     p_conversation_id: conversation.id,
     p_sender_id: actor.id,
     p_sender_role: actor.role,
-    p_sender_name: actor.name,
+    p_sender_name: senderName,
     p_body: body,
     p_members: Array.from(roles, ([id, role]) => ({ id, role, quiet: blockedBy.has(id) })),
   });
@@ -17670,7 +17678,7 @@ async function chatPostToGroup(conversation, actor, group, body) {
         // Zprávy ostatních rodičů cinkají jen rodiči, jehož appka umí skupinu ztlumit.
         && (actor.role !== 'parent' || role !== 'parent' || canMute.has(id)))
       .map(([id]) => id);
-    await sendExpoPushToProfiles(recipients, chatPlaceTitle(conversation.place), `${chatSenderLabel(actor.role, actor.name)}: ${chatPushPreview(body)}`, chatPushData(conversation));
+    await sendExpoPushToProfiles(recipients, chatPlaceTitle(conversation.place), `${chatSenderLabel(actor.role, senderName)}: ${chatPushPreview(body)}`, chatPushData(conversation));
   } catch (pushError) {
     console.error('Chat push failed:', pushError?.message || pushError);
   }
