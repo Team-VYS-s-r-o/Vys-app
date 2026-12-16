@@ -14,6 +14,9 @@ import { useEffect, useRef, useState } from 'react';
  * nebylo vidět nic; H.264 přehraje každý prohlížeč.
  * `<klip>.webp` je první snímek: je vidět, než video naběhne, a zůstane, když se
  * video nespustí (režim nízké spotřeby, omezený pohyb, chybějící WebGL).
+ *
+ * Všechny klipy mají 60 snímků za sekundu. Klip s 24 snímky na telefonu viditelně cuká
+ * (do 17. 12. 2026 takové byly všechny kromě „show“), proto sem pomalejší nedávat.
  */
 
 export type MascotClip = 'hello' | 'warm' | 'show' | 'workshop' | 'challenge' | 'stretch' | 'merch';
@@ -34,6 +37,26 @@ export function mascotClipFor(title: string): MascotClip {
 }
 
 const base = (clip: MascotClip) => `/workshopy/program/${clip}`;
+
+/**
+ * Klipy stažené dopředu do paměti. Telefon video sám od sebe napřed nestáhne (`preload` na iPhonu
+ * často neplatí) a při střídání částí by na něj kočka čekala.
+ */
+const clipUrls = new Map<MascotClip, string>();
+const clipLoading = new Set<MascotClip>();
+function preloadClip(clip: MascotClip) {
+  if (clipUrls.has(clip) || clipLoading.has(clip)) return;
+  clipLoading.add(clip);
+  fetch(`${base(clip)}.mp4`)
+    .then((response) => (response.ok ? response.blob() : Promise.reject(new Error(String(response.status)))))
+    .then((blob) => clipUrls.set(clip, URL.createObjectURL(blob)))
+    // Nestáhl se? Nevadí, video si ho při střídání vezme rovnou z webu.
+    .catch(() => undefined)
+    .finally(() => clipLoading.delete(clip));
+}
+
+/** Jak dlouho smí na plátně zůstat kočka z minulé části, když nový klip ještě nenaskočil. */
+const HOLD_MS = 450;
 
 /** Délka klipů v sekundách — podle ní jede proužek pod vybraným řádkem. */
 const DWELL_S: Record<MascotClip, number> = { hello: 4.5, warm: 4.3, show: 4.7, workshop: 4.3, challenge: 5, stretch: 5, merch: 4.9 };
@@ -188,21 +211,25 @@ export function ProgramMascot({
     };
   }, [still]);
 
-  // Nová část: do videa nový klip. Na plátně zatím zůstane poslední snímek, přes něj první snímek nového klipu.
+  // Nová část: do videa nový klip. Kočka na plátně vydrží stát, dokud nový klip nenaskočí, takže mezi
+  // částmi nic neblikne. Když se zdrží, ukáže se místo ní první snímek nové části jako obrázek.
   useEffect(() => {
     if (still) return;
     const video = videoRef.current;
     if (!video) return;
     loaded.current = false;
-    setReady(false);
+    const late = window.setTimeout(() => {
+      if (!loaded.current) setReady(false);
+    }, HOLD_MS);
     // iPhone pustí video bez dotyku jen ztlumené a „inline" — React atribut muted do stránky nezapíše.
     video.muted = true;
     video.defaultMuted = true;
     video.setAttribute('muted', '');
     video.setAttribute('playsinline', '');
-    video.src = `${base(clip)}.mp4`;
+    video.src = clipUrls.get(clip) ?? `${base(clip)}.mp4`;
     video.load();
     if (playingRef.current) video.play().catch(() => undefined);
+    return () => window.clearTimeout(late);
   }, [clip, index, still]);
 
   useEffect(() => {
@@ -214,18 +241,22 @@ export function ProgramMascot({
     // `loop` v závislostech: kdo část vybere ručně po dohrání klipu, uvidí ho znovu.
   }, [playing, loop, still]);
 
+  // Příští část (klip i jeho první snímek) se stáhne, až když je ciferník vidět: kdo k němu nedojede, nic nestahuje.
   useEffect(() => {
-    if (still || !next || next === clip) return;
-    const video = document.createElement('video');
-    video.muted = true;
-    video.preload = 'auto';
-    video.src = `${base(next)}.mp4`;
+    if (still || !playing || !next || next === clip) return;
+    preloadClip(next);
+    new Image().src = `${base(next)}.webp`;
+  }, [next, clip, playing, still]);
+
+  // Klip z paměti se nepřehrál: vzít ho rovnou z webu.
+  const playFromWeb = () => {
+    const video = videoRef.current;
+    if (!video || !video.src.startsWith('blob:')) return;
+    clipUrls.delete(clip);
+    video.src = `${base(clip)}.mp4`;
     video.load();
-    return () => {
-      video.removeAttribute('src');
-      video.load();
-    };
-  }, [next, clip, still]);
+    if (playingRef.current) video.play().catch(() => undefined);
+  };
 
   const showCanvas = ready && !still;
 
@@ -244,12 +275,14 @@ export function ProgramMascot({
           {/* Video je jen zdroj snímků pro plátno — samo vidět není (obsahuje barvu a masku pod sebou). */}
           <video
             ref={videoRef}
+            data-clip={clip}
             muted
             playsInline
             preload="auto"
             onLoadedData={() => {
               loaded.current = true;
             }}
+            onError={playFromWeb}
             onEnded={() => onEndedRef.current()}
             className="pointer-events-none absolute left-0 top-0 h-px w-px opacity-0"
           />

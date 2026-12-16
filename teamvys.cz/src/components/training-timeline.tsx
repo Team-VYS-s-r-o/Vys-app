@@ -237,17 +237,18 @@ export function PhaseDial({
                   setAuto(false);
                 }}
                 aria-pressed={lit}
-                className={`relative flex w-full items-center overflow-hidden border text-left transition-colors duration-300 ${
+                className={`relative isolate flex w-full items-center overflow-hidden border text-left transition-colors duration-300 ${
                   compact ? 'gap-4 rounded-2xl px-4 py-2.5 md:gap-5 md:px-5 md:py-3' : 'gap-4 rounded-3xl px-5 py-4 md:gap-6 md:px-6 md:py-5'
                 } ${lit ? 'border-white/20 bg-white/[0.07]' : 'border-transparent hover:bg-white/[0.03]'}`}
               >
+                {/* Proužek se vysouvá posunem, ne změnou šířky: posun běží mimo stránku a kočce nebere výkon. */}
                 {lit && running ? (
                   <motion.span
                     key={`bar-${active}`}
-                    className="absolute bottom-0 left-0 h-1 rounded-full"
+                    className="absolute bottom-0 left-0 h-1 w-full rounded-full"
                     style={{ background: item.color }}
-                    initial={{ width: '0%' }}
-                    animate={{ width: '100%' }}
+                    initial={{ transform: 'translateX(-100%)' }}
+                    animate={{ transform: 'translateX(0%)' }}
                     transition={{ duration: mascot ? mascotDwellSeconds(clipOf(item)) : AUTO_MS / 1000, ease: 'linear' }}
                   />
                 ) : null}
