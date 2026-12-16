@@ -20,7 +20,7 @@ export const metadata = {
   },
 };
 
-const EFFECTIVE_FROM = '15. 12. 2026';
+const EFFECTIVE_FROM = '16. 12. 2026';
 
 export default function PrivacyPolicyPage() {
   return (
@@ -159,7 +159,9 @@ export default function PrivacyPolicyPage() {
               <Item term="Vercel Inc.">Hosting webu teamvys.cz a aplikace.</Item>
               <Item term="Stripe">Zpracování platebních transakcí.</Item>
               <Item term="Expo, Google a Apple">
-                Doručování oznámení do telefonu včetně textu zprávy z chatu.
+                Doručování oznámení do telefonu včetně textu zprávy z chatu. Expo do telefonu doručuje i úpravy
+                aplikace (od verze 1.0.16) a dostane při tom náhodné číslo instalace, typ systému, verzi aplikace,
+                IP adresu a po pádu aplikace krátký technický popis chyby, ne vaše jméno ani kontakt.
               </Item>
               <Item term="Meta Platforms Ireland Ltd.">
                 Údaje z poptávkových formulářů na Facebooku a Instagramu, které vyplníte vy sami, a po vašem

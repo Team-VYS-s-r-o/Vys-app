@@ -345,7 +345,7 @@ okna mají `z-[1150]`, aby byla nad panelem města na mapě Přehledu (`z-[1100]
 dva kroužky ve městě = dvě tlačítka s dnem a časem).
 
 **`src/components/legal/legal-layout.tsx`** drží `LEGAL_ENTITY` (Team VYS s.r.o., IČO 30059496,
-Ruprechtov 198, oddíl C vložka 154077, účet 3730284010/3030) a **`LEGAL_VERSION = '2026-12-15'`** (datum textu).
+Ruprechtov 198, oddíl C vložka 154077, účet 3730284010/3030) a **`LEGAL_VERSION = '2026-12-16'`** (datum textu).
 Kdo ještě neodsouhlasil podmínky, počítá admin podle **`LEGAL_CONSENT_VERSION = '2026-10-06'`** (viz past 9).
 
 ---
@@ -424,7 +424,7 @@ Platba je tlačítko bez Stripu, čtečka čipů se simuluje (`demo-nfc.ts`), do
 „Tohle ukázka neumí.“ a do konzole napíše `[ukazka] neznámý požadavek na API`. Podrobnosti: `vys-aplikace/CLAUDE.md`,
 sekce „Ukázkový režim“.
 
-**`lib/legal.ts`:** `LEGAL_BASE_URL = 'https://aplikacevys.cz'`, `LEGAL_VERSION = '2026-12-15'`,
+**`lib/legal.ts`:** `LEGAL_BASE_URL = 'https://aplikacevys.cz'`, `LEGAL_VERSION = '2026-12-16'`,
 `LEGAL_CONSENT_VERSION = '2026-10-06'` (viz past 9).
 
 ---
