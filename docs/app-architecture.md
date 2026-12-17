@@ -1277,7 +1277,10 @@ Do vlákna i do náhledu v seznamu je server přimíchá jen trenérovi.
   `coach_sessions` může být z `products.city` i z názvu místa (kroužek „Jesenice · ZŠ Zdiměřice“ má město Zdiměřice), porovnávat
   obojí, jinak je trénink v návrhu dvakrát. **Past:** datum v `coach_attendance_records.date_text` z appky má úzké mezery,
   porovnávat den, měsíc a rok (`czechDateParts`), ne text.
-- Opraveno zároveň: když správce doplnil ručně docházku dvěma trenérům na stejném místě a ve stejný den, druhý zápis přepsal
-  toho prvního (`POST /api/coach/attendance`).
+- **Ruční zápis z adminu** (Docházka → „Doplnit docházku ručně“, nebo karta trenéra → Docházka; `POST /api/coach/attendance` bez
+  tréninku) je od 17. 12. 2026 vždy nový řádek `admin-att-<trenér>-<čas>-<den>`. Předtím měl v id jen místo a den, takže druhá
+  hodina ve stejný den (nebo druhý trenér na stejném místě) přepsala první, i vyplacenou. Co už trenér ten den na místě zapsané má,
+  server ohlásí (409) a trénink navíc správce potvrdí (`extra`, tlačítko „Přesto zapsat“). Datum jen ve tvaru „20. 11. 2026“, den
+  v budoucnu se odmítne. Formulář ukazuje to, co server opravdu uložil.
 
 Ukázka: appka `testtrener1` a admin `testadmin1` (`src/lib/demo/demo-forgotten.ts`), data nejsou propojená.

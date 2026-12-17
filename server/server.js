@@ -1884,6 +1884,21 @@ function czechDateParts(value) {
   return match ? { day: Number(match[1]), month: Number(match[2]), year: Number(match[3]) } : null;
 }
 
+// Co už má trenér ten den na tom místě zapsané. Datum se porovnává po částech: zápisy z iPhonu
+// v něm mají nezlomitelné mezery, takže by je dotaz na přesný text nenašel.
+async function coachRecordsOnDay(coachId, place, { day, month, year }) {
+  const { data, error } = await supabase
+    .from('coach_attendance_records')
+    .select('date_text,duration_hours')
+    .eq('coach_id', coachId)
+    .eq('place', place);
+  if (error) throw error;
+  return (data || []).filter((record) => {
+    const parts = czechDateParts(record.date_text);
+    return parts && parts.day === day && parts.month === month && parts.year === year;
+  });
+}
+
 async function nfcOrgSettings(orgId) {
   const { data, error } = await supabase
     .from('organizations')
@@ -3603,16 +3618,17 @@ app.post('/api/coach/attendance', asyncRoute(async (request, response) => {
       }
     }
   }
-  // Datum záznamu: admin může zpětně doplnit (dateText "D. M. YYYY" nebo ISO), jinak dnes.
+  // Datum záznamu: admin může doplnit i starší den („20. 11. 2026"), jinak dnešek. Nečitelné datum se
+  // odmítne, dřív se místo něj tiše zapsal dnešek (a ze zkráceného „3.10." rok 2001).
   let recordDate = new Date();
-  if (actor.role === 'admin' && typeof request.body.dateText === 'string' && request.body.dateText.trim()) {
-    const rawDate = request.body.dateText.trim();
-    const czMatch = rawDate.match(/^(\d{1,2})\.\s*(\d{1,2})\.\s*(\d{4})$/);
-    const parsedDate = czMatch
-      ? new Date(Number(czMatch[3]), Number(czMatch[2]) - 1, Number(czMatch[1]))
-      : new Date(rawDate);
-    if (!isNaN(parsedDate.getTime())) recordDate = parsedDate;
+  if (actor.role === 'admin' && optionalString(request.body.dateText)) {
+    const requested = czechDateParts(request.body.dateText);
+    const day = requested && new Date(requested.year, requested.month - 1, requested.day);
+    if (!day || day.getMonth() !== requested.month - 1 || day.getDate() !== requested.day) throw httpError('Datum napiš ve tvaru 20. 11. 2026.', 400);
+    if (day.getTime() > Date.now()) throw httpError('Trénink v budoucnu zapsat nejde.', 400);
+    recordDate = day;
   }
+  const dateText = `${recordDate.getDate()}. ${recordDate.getMonth() + 1}. ${recordDate.getFullYear()}`;
   const recordIsoDay = `${recordDate.getFullYear()}-${String(recordDate.getMonth() + 1).padStart(2, '0')}-${String(recordDate.getDate()).padStart(2, '0')}`;
 
   // org_id: ze session, jinak z profilu trenéra, jinak z profilu aktéra, jinak výchozí org.
@@ -3634,22 +3650,30 @@ app.post('/api/coach/attendance', asyncRoute(async (request, response) => {
     attendanceOrgId = actorProfile?.org_id ?? null;
   }
 
-  // Ruční zápis z adminu má v id místo názvu tréninku jen místo, takže by druhý trenér
-  // ze stejného místa a dne přepsal prvního (a ten by přišel o peníze).
-  let recordId = `coach-att-${sessionId}-${recordIsoDay}`;
-  if (!session) {
-    const { data: taken, error: takenError } = await supabase.from('coach_attendance_records').select('coach_id').eq('id', recordId).maybeSingle();
-    if (takenError) throw takenError;
-    if (taken && taken.coach_id !== coachId) recordId = `${recordId}-${coachId.slice(0, 8)}`;
+  if (actor.role === 'admin' && (attendanceOrgId || VYS_ORG_ID) !== await adminOrgId(actor)) {
+    throw httpError('Můžete spravovat pouze trenéry vlastní organizace.', 403);
+  }
+
+  // Ruční zápis z adminu nezná trénink, jen místo a den. Je to vždycky nový řádek: do 17. 12. 2026
+  // druhá hodina ve stejný den přepsala první (i vyplacenou) a trenér o ni přišel. Co už zapsané má,
+  // se proto hlásí a další trénink navíc admin potvrdí (`extra`), stejně jako koordinátor.
+  const manual = !session;
+  if (manual && request.body.extra !== true) {
+    const sameDay = await coachRecordsOnDay(coachId, place, { day: recordDate.getDate(), month: recordDate.getMonth() + 1, year: recordDate.getFullYear() });
+    if (sameDay.length > 0) {
+      const loggedHours = sameDay.reduce((sum, record) => sum + numericOrFallback(record.duration_hours, 1), 0);
+      throw httpError(`Trenér už má ${dateText} na tomhle místě zapsáno ${forgottenHours(loggedHours)}. Jestli jde o další trénink navíc, potvrď zápis znovu.`, 409);
+    }
   }
 
   const row = {
-    id: recordId,
+    // Den musí být na konci id: podle něj trénink pozná hodnocení tréninku (teploměr).
+    id: manual ? `admin-att-${coachId}-${Date.now()}-${recordIsoDay}` : `coach-att-${sessionId}-${recordIsoDay}`,
     coach_id: coachId,
     session_id: session?.id ?? null,
-    date_text: `${recordDate.getDate()}. ${recordDate.getMonth() + 1}. ${recordDate.getFullYear()}`,
+    date_text: dateText,
     place,
-    status: 'Zapsáno',
+    status: manual ? 'Zapsáno adminem' : 'Zapsáno',
     present,
     duration_hours: durationHours,
     hourly_rate: hourlyRate,
@@ -3657,11 +3681,8 @@ app.post('/api/coach/attendance', asyncRoute(async (request, response) => {
     org_id: attendanceOrgId || VYS_ORG_ID,
   };
 
-  const { data, error } = await supabase
-    .from('coach_attendance_records')
-    .upsert(row, { onConflict: 'id' })
-    .select()
-    .single();
+  const records = supabase.from('coach_attendance_records');
+  const { data, error } = await (manual ? records.insert(row) : records.upsert(row, { onConflict: 'id' })).select().single();
 
   if (error) throw error;
   response.status(201).json({ attendance: data });
@@ -12586,16 +12607,7 @@ app.post('/api/coordinator/attendance', asyncRoute(async (request, response) => 
 
   // Stejný den a místo už trenér zapsané má → nezapisovat podruhé (dvojitá
   // odměna). Další lekci navíc musí koordinátor výslovně potvrdit (`extra`).
-  const { data: coachRecords, error: coachRecordsError } = await supabase
-    .from('coach_attendance_records')
-    .select('date_text,duration_hours')
-    .eq('coach_id', coachId)
-    .eq('place', place);
-  if (coachRecordsError) throw coachRecordsError;
-  const sameDay = (coachRecords || []).filter((record) => {
-    const parts = czechDateParts(record.date_text);
-    return parts && parts.day === requested.day && parts.month === requested.month && parts.year === requested.year;
-  });
+  const sameDay = await coachRecordsOnDay(coachId, place, requested);
   if (sameDay.length > 0 && request.body.extra !== true) {
     const loggedHours = sameDay.reduce((sum, record) => sum + (Number(record.duration_hours) || 0), 0);
     throw httpError(`Trenér už má ${dateText} na tomto místě zapsáno ${String(loggedHours).replace('.', ',')} h. Podruhé ho nezapisuji — pokud jde o další lekci navíc, potvrď zápis znovu.`, 409);
