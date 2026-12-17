@@ -1915,6 +1915,20 @@ function isTicketPass(pass) {
   return pass.pass_kind === 'workshop' || pass.pass_kind === 'camp';
 }
 
+const ENGLISH_MONTHS = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december'];
+
+// Den posledního vstupu na permanentce jako YYYY-MM-DD. Sken i ruční zápis ho v databázi píšou
+// anglicky („Tuesday 15. December 2026 17:36“), zpětný zápis česky („15. 12. 2026 (zpětný zápis)“).
+function passScanDayKey(value) {
+  const text = String(value ?? '').replace(/[\s\u00a0\u202f]+/g, ' ');
+  const pad = (number) => String(number).padStart(2, '0');
+  const czech = czechDateParts(text);
+  if (czech) return `${czech.year}-${pad(czech.month)}-${pad(czech.day)}`;
+  const english = text.match(/(\d{1,2})\. ([A-Za-z]+) (\d{4})/);
+  const month = english ? ENGLISH_MONTHS.indexOf(english[2].toLowerCase()) : -1;
+  return month < 0 ? null : `${english[3]}-${pad(month + 1)}-${pad(english[1])}`;
+}
+
 async function participantHasActiveCoursePass(participantId) {
   const { data, error } = await supabase
     .from('digital_passes')
@@ -2354,7 +2368,7 @@ async function createDigitalPassForPurchase(purchase, productOverride) {
   if (error) throw error;
 }
 
-async function ensureProductCapacity(productId) {
+async function ensureProductCapacity(productId, participantId = null) {
   const product = await getProduct(productId);
 
   if (product.interest_mode) {
@@ -2372,9 +2386,30 @@ async function ensureProductCapacity(productId) {
   if (!product.capacity_total) return product;
 
   const used = await countPaidProductParticipants(product);
-  if (used >= Number(product.capacity_total)) throw new Error(`Kapacita produktu je plná (${used}/${product.capacity_total}).`);
+  if (used >= Number(product.capacity_total) && !(await participantAlreadyInCourse(product, participantId))) {
+    throw httpError(product.type === 'Kroužek'
+      ? 'Kroužek je plně obsazený. Další permanentku si tu koupí jen děti, které do něj už chodí.'
+      : 'Tohle je už plně obsazené, volné místo tu není.', 409);
+  }
 
   return { ...product, capacity_current: used };
+}
+
+// Dítě, které do kroužku už chodí, si kupuje další permanentku. Nové místo nezabírá, takže ho plný
+// kroužek pustit musí. Dřív se počítalo i ono a plný kroužek by obnovu zablokoval (17. 12. 2026).
+// Chodí sem, když má zaplacený nákup téhož kroužku (10 i 15 vstupů) nebo jeho permanentku:
+// převedená papírová permanentka žádný nákup nemá. Jen u kroužku, druhý lístek na tentýž
+// workshop nebo tábor smysl nemá.
+async function participantAlreadyInCourse(product, participantId) {
+  if (!participantId || product?.type !== 'Kroužek') return false;
+  const productIds = capacityProductIds(product);
+  const [purchases, passes] = await Promise.all([
+    supabase.from('parent_purchases').select('id').in('product_id', productIds).eq('participant_id', participantId).eq('status', 'Zaplaceno').limit(1),
+    supabase.from('digital_passes').select('id,pass_kind').in('product_id', productIds).eq('participant_id', participantId),
+  ]);
+  if (purchases.error) throw purchases.error;
+  if (passes.error) throw passes.error;
+  return (purchases.data || []).length > 0 || (passes.data || []).some((pass) => !isTicketPass(pass));
 }
 
 async function syncProductCapacity(product) {
@@ -4773,7 +4808,8 @@ app.post('/api/notifications/forgot-card', asyncRoute(async (request, response) 
   await requireStaff(request);
 
   const participantId = requiredString(request.body.participantId, 'participantId');
-  const location = optionalString(request.body.location) || 'Trénink';
+  const place = optionalString(request.body.location);
+  const location = place || 'Trénink';
 
   const { data: participant, error: participantError } = await supabase
     .from('participants')
@@ -4799,12 +4835,24 @@ app.post('/api/notifications/forgot-card', asyncRoute(async (request, response) 
   // permanentkou (NFC-MANUAL-*) žádnou kartu nemá, nemá co zapomenout.
   const { data: passes, error: passError } = await supabase
     .from('digital_passes')
-    .select('id,nfc_chip_id')
+    .select('id,nfc_chip_id,pass_kind,last_scan_at,last_scan_place')
     .eq('participant_id', participant.id);
   if (passError) throw passError;
   const hasPhysicalChip = (passes || []).some((pass) => pass.nfc_chip_id && !/^(NFC|QR)-/i.test(String(pass.nfc_chip_id).trim()));
   if (!hasPhysicalChip) {
     response.json({ ok: true, sent: false, reason: 'no-physical-card' });
+    return;
+  }
+
+  // Kartičku zapomnělo jen dítě, kterému ruční zápis právě odečetl zaplacený vstup. Když neodečetl
+  // nic (permanentka je vyčerpaná nebo patří jinam), čtečka kartičku přečetla a vstup odmítla
+  // a trenér pak dítě zapsal ručně. Rodiči by jinak přišlo, že ji dítě nemělo (17. 12. 2026).
+  const today = pragueDayKey();
+  const paidEntryNow = (passes || []).some((pass) => !isTicketPass(pass)
+    && (!place || pass.last_scan_place === place)
+    && passScanDayKey(pass.last_scan_at) === today);
+  if (!paidEntryNow) {
+    response.json({ ok: true, sent: false, reason: 'no-paid-entry' });
     return;
   }
 
@@ -5101,7 +5149,7 @@ app.post('/api/payments/membership-subscription', asyncRoute(async (request, res
   const parentProfileId = parentProfileIdForActor(actor, request.body.parentProfileId);
   const receiptEmail = await profileReceiptEmail(parentProfileId, request.body.receiptEmail || actor.email);
 
-  const product = await ensureProductCapacity(productId);
+  const product = await ensureProductCapacity(productId, participantId);
   if (product.billing_model !== 'membership') throw httpError('Automatická obnova jde jen u členství na období.', 409);
   const months = Math.max(1, Number(product.membership_months) || 0);
   if (!months || product.membership_valid_until) throw httpError('Tohle členství má pevné datum konce — kupuje se jednorázově.', 409);
@@ -5442,7 +5490,7 @@ app.post('/api/gift-vouchers/redeem', asyncRoute(async (request, response) => {
   const voucher = await loadGiftVoucher(code);
   if (!voucher) throw httpError('Tohle není kód dárkového poukazu.', 400);
 
-  const product = await ensureProductCapacity(productId);
+  const product = await ensureProductCapacity(productId, participantId);
   assertGiftVoucherFitsProduct(voucher, product);
   await assertRequiredDocumentsSigned(product, participantId, participantName);
   // Město s víc školami (Vyškov): rodič i u poukazu vybírá, kam bude dítě
@@ -5569,7 +5617,7 @@ app.post('/api/payments/checkout', asyncRoute(async (request, response) => {
   const cancelUrl = requiredString(request.body.cancelUrl, 'cancelUrl');
   const parentProfileId = parentProfileIdForActor(actor, request.body.parentProfileId);
   const receiptEmail = await profileReceiptEmail(parentProfileId, request.body.receiptEmail || actor.email);
-  const product = await ensureProductCapacity(productId);
+  const product = await ensureProductCapacity(productId, participantId);
   await assertRequiredDocumentsSigned(product, participantId, participantName);
   const originalAmount = Math.round(Number(product.price));
   const discountCode = optionalString(request.body.discountCode);
@@ -5937,7 +5985,7 @@ app.post('/api/payments/payment-intent', asyncRoute(async (request, response) =>
   const participantName = requiredString(request.body.participantName, 'participantName');
   const parentProfileId = parentProfileIdForActor(actor, request.body.parentProfileId);
   const receiptEmail = await profileReceiptEmail(parentProfileId, request.body.receiptEmail || actor.email);
-  const product = await ensureProductCapacity(productId);
+  const product = await ensureProductCapacity(productId, participantId);
   await assertRequiredDocumentsSigned(product, participantId, participantName);
   const originalAmount = Math.round(Number(product.price));
   const discountCode = optionalString(request.body.discountCode);
@@ -7050,7 +7098,7 @@ app.post('/api/parent/foundation-requests', asyncRoute(async (request, response)
   const foundation = FOUNDATIONS[optionalString(request.body.foundation) || 'patron_deti'];
   if (!foundation) throw httpError('Neznámá nadace.', 400);
 
-  const product = await ensureProductCapacity(productId);
+  const product = await ensureProductCapacity(productId, participantId);
   const orgId = product.org_id || VYS_ORG_ID;
   const { org, settings } = await loadFoundationOrg(orgId);
   if (!settings.patronDeti.enabled) throw httpError('Klub zatím žádosti o příspěvek od nadace nepřijímá.', 409);
