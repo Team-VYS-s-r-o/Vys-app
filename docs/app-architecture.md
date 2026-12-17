@@ -680,6 +680,20 @@ kartičky. `teamvys_update_nfc_settings()` / `teamvys_update_org_name()` — zá
     Sazbu trenéra klubu bere databáze z `organizations.default_coach_hourly_rate` (`teamvys_club_coach_rate`), když zapisuje
     sám trenér: appka posílá pevných 500 Kč. Pro Team VYS funkce vrací null a sazba se počítá jako dřív. Řádek v `coach_payouts`
     patří klubu trenéra, i když přepočet spustí server.
+38. **Plný kroužek pouští k nákupu děti, které do něj už chodí** (17. 12. 2026, server `e55430a`, appka `b08d8d6d`).
+    `ensureProductCapacity(productId, participantId)` počítá různé děti se zaplaceným nákupem kroužku (10 i 15 vstupů,
+    `capacityProductIds`). Dítě, které tam nákup nebo permanentku už má (`participantAlreadyInCourse`, projde i převedená
+    papírová permanentka bez nákupu), nové místo nezabírá, takže si obnovu koupí i v plném kroužku. Jen kroužky,
+    u workshopu a tábora ne. Všech pět míst, která kapacitu hlídají (Stripe platba, Checkout, členství, poukaz, nadace),
+    musí `participantId` posílat. Appka (`platby.tsx`) bere kroužky dítěte z jeho permanentek (`product_id` bez `-15`)
+    a místo „Obsazeno“ mu ukáže „Místo máte“ s tlačítkem Koupit.
+39. **Dítě s vyčerpanou permanentkou zapsané ručně** (17. 12. 2026). Čtečka vstup odmítne a trenér dítě zapíše ručně,
+    databáze přitom nic neodečte (`teamvys_record_manual_attendance` vrací jen `registered`, signaturu neměnit kvůli starým
+    verzím appky). Appka si proto zaplacené vstupy na tom místě zjistí sama ještě před zápisem (`paidEntriesBefore`
+    v `attendance.tsx`, počítá jako ta funkce) a ukáže „Zapsáno bez zaplaceného vstupu“; rodiči se k oznámení o příchodu
+    připíše, že je permanentka vyčerpaná. Bez permanentek v klubu žádné varování. E-mail „dítě zapomnělo kartičku“
+    (`POST /api/notifications/forgot-card`) server pošle, jen když ruční zápis dnes na tom místě opravdu odečetl vstup:
+    `last_scan_at` píše databáze anglicky („Tuesday 15. December 2026 17:36“), zpětný zápis česky, obojí čte `passScanDayKey`.
 
 ## 7. Deploy — rychlá tabulka
 
