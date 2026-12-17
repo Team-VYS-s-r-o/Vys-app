@@ -1263,13 +1263,20 @@ Do vlákna i do náhledu v seznamu je server přimíchá jen trenérovi.
 |---|---|
 | `GET` / `POST /api/coach/forgotten-attendance`, `DELETE …/:id` | podklady pro kalendář (odkdy dokdy, co čeká, `recorded` = zapsané dny); poslat `{ date }`; vzít zpátky, dokud čeká |
 | `GET /api/chat/conversations/:id` a `/api/chat/overview` | trenérovi u konverzace `coach_support` navíc jeho zprávy o docházce (`message.attendance` = den a stav), správci nic (`forgottenMessages`) |
-| `GET /api/staff/forgotten-attendance` | správce: celý klub; koordinátor: jen jeho kraj. Čekající + vyřízené za 30 dní, u každé navržené tréninky a co má ten den už zapsané |
+| `GET /api/staff/forgotten-attendance` | správce: celý klub; koordinátor: jen jeho kraj. Čekající + vyřízené za 30 dní, u každé navržené tréninky, co má ten den už zapsané a ověření (`checks` u tréninku, `placeChecks` pro každé místo) |
 | `POST /api/staff/forgotten-attendance/:id/resolve` | `{ action: 'record', lessons: [key] }` nebo `{ action: 'record', place, durationHours, extra }`, `{ action: 'done' }` (zápis už má), `{ action: 'dismiss' }` |
 | `GET /api/chat/unread?attendance=1` | pro kuličku v adminu navíc časy čekajících zpráv; kulička počítá jen novější než poslední otevření záložky |
 
 - Zápis je obyčejný řádek `coach_attendance_records`, jaký by si trenér zapsal sám, jen `present` = „Zapomenutá docházka“ a
   `status` „Zapsáno adminem“ nebo „Zapsáno koordinátorem“. Sazbu a výplatu dopočítají triggery jako vždy. Druhý zápis na stejné místo
   a den server odmítne, dokud ho člověk nepotvrdí (`extra`).
+- **Ověření před potvrzením (David 17. 12. 2026):** pod každým tréninkem je, jestli opravdu proběhl (kolik dětí je zapsaných a kolik z nich
+  zapsal ten, kdo píše), jestli u něj nemá hodinu nebo děti jiný trenér a jestli se z něj trenér ten den sám neodhlásil
+  (`shared_training_overrides`, `remove`). Věty skládá server (`forgottenChecks`), admin i appka je jen vypíšou; `ok: false` = něco nesedí,
+  řádek je barevný a tlačítko říká „Přesto zapsat“, zapsat ale jde vždycky. Druhý trenér nevadí, když děti zapisoval i ten, kdo píše. Jména
+  dětí ze serveru neodcházejí, jen počty. **Pasti:** den zápisu dětí brát z konce `id` (text data má různé mezery); dvě hodiny na
+  jednom místě se rozlišují podle času pípnutí stejně jako v adminu (`lessonStartFor`); „Zpětně adminem / koordinátorem“ nedokazuje, že
+  tam trenér byl; na workshopu a táboře se děti nezapisují, prázdno tam nic neznamená.
 - Po odeslání, vzetí zpět i vyřízení uloží server řádek konverzace trenéra s podporou beze změny (`forgottenAnnounce`). Appka
   i admin poslouchají jen `chat_conversations`, takže se díky tomu stav hned přepne trenérovi i klubu.
 - Patří k modulu chatu (`module_chat`) a u koordinátora k oprávnění `forgotten_attendance`. Bez nich se nikde neukáže.

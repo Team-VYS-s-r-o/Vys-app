@@ -18138,50 +18138,71 @@ function forgottenRequestId(request) {
   return id;
 }
 
-const forgottenHours = (value) => `${String(value).replace('.', ',')} h`;
+const forgottenHours = (value) => `${String(value).replace('.', ',')}\u00a0h`;
 // Permanentka na 15 vstupů je v products zvlášť (…-15), trénink je to jeden.
 const forgottenCourseKey = (productId) => String(productId || '').replace(/-15$/, '');
 
-// Rozvrh klubu a všechno, co se k čekajícím dnům vztahuje. Načte se najednou pro všechny řádky.
+// Rozvrh klubu a všechno, co se k čekajícím dnům vztahuje. Načte se najednou pro všechny řádky a za celý klub,
+// ověření potřebuje vědět i o ostatních trenérech.
 async function forgottenContext(orgId, rows) {
   const coachIds = Array.from(new Set(rows.map((row) => row.coach_id)));
   const days = Array.from(new Set(rows.map((row) => row.lesson_date))).sort();
-  const loadRecords = async () => {
-    const records = [];
-    for (let index = 0; index < coachIds.length; index += 80) {
-      records.push(...await chatAllRows(() => supabase
-        .from('coach_attendance_records')
-        .select('id,coach_id,date_text,place,duration_hours')
-        .in('coach_id', coachIds.slice(index, index + 80))
-        // Zápis nemůže vzniknout dřív než samotný trénink, starší řádky se netahají.
-        .gte('created_at', days[0] || pragueDayKey())));
-    }
-    return records;
-  };
-  const [productsRes, placeMap, sessions, overrides, records, profiles, photos] = await Promise.all([
+  const pendingDays = Array.from(new Set(rows.filter((row) => row.status === 'pending').map((row) => row.lesson_date)));
+  const [productsRes, placeMap, sessions, overrides, records, children, photos] = await Promise.all([
     supabase.from('products').select('id,type,place,city,venue,primary_meta,coach_ids').eq('org_id', orgId),
     chatCoachPlaceMap(orgId),
-    chatSelectIn('coach_sessions', 'id,coach_id,city,venue,day,time,group_name,duration_hours', 'coach_id', coachIds, (query) => query.eq('org_id', orgId)),
+    chatAllRows(() => supabase.from('coach_sessions').select('id,coach_id,city,venue,day,time,group_name,duration_hours').eq('org_id', orgId)),
     chatSelectIn('shared_training_overrides', 'product_id,occurrence_date,coach_id,action', 'coach_id', coachIds, (query) => query.eq('org_id', orgId).in('occurrence_date', days)),
-    coachIds.length > 0 ? loadRecords() : [],
-    chatSelectIn('app_profiles', 'id,name', 'id', coachIds),
+    chatAllRows(() => supabase
+      .from('coach_attendance_records')
+      .select('id,coach_id,date_text,place,duration_hours')
+      .eq('org_id', orgId)
+      // Zápis nemůže vzniknout dřív než samotný trénink, starší řádky se netahají.
+      .gte('created_at', days[0])),
+    // Den mají zápisy dětí na konci id. Text data z telefonu má pokaždé jiné mezery.
+    pendingDays.length > 0 ? chatAllRows(() => supabase
+      .from('child_attendance_records')
+      .select('id,location,attendees')
+      .eq('org_id', orgId)
+      .or(pendingDays.map((isoDay) => `id.like.%-${isoDay}`).join(','))) : [],
     chatCoachPhotos(coachIds),
   ]);
   if (productsRes.error) throw productsRes.error;
+  const profiles = await chatSelectIn('app_profiles', 'id,name', 'id', [
+    ...coachIds,
+    ...records.map((record) => record.coach_id),
+    ...children.map((row) => forgottenChildRow(row).coachId),
+  ]);
+  const products = productsRes.data || [];
   return {
-    products: productsRes.data || [],
+    products,
+    courses: products
+      .filter((product) => product.type === 'Kroužek' && product.place)
+      .map((product) => ({
+        id: product.id,
+        key: forgottenCourseKey(product.id),
+        place: product.place,
+        // Město kroužku nemusí být to z názvu místa („Jesenice · ZŠ Zdiměřice“ leží ve Zdiměřicích).
+        places: [product.place, `${product.city} · ${product.venue}`],
+        range: parseSessionTimeRange(product.primary_meta),
+        days: parseScheduleDays(product.primary_meta),
+        coachIds: product.coach_ids || [],
+      })),
     placeMap,
     sessions,
     overrides,
     records,
+    children,
     names: new Map(profiles.map((profile) => [profile.id, profile.name])),
     photos,
   };
 }
 
+const forgottenDayName = (isoDay) => SCHEDULE_DAY_NAMES[(forgottenIsoParts(isoDay).weekday + 6) % 7];
+
 // Tréninky, které měl trenér ten den v rozvrhu. `recorded` = docházku za ně už má.
 function forgottenLessons(context, coachId, isoDay) {
-  const dayName = SCHEDULE_DAY_NAMES[(forgottenIsoParts(isoDay).weekday + 6) % 7];
+  const dayName = forgottenDayName(isoDay);
   const lessons = new Map();
   const add = (key, { place, range, hours = null, alias }) => {
     const lesson = lessons.get(key);
@@ -18201,18 +18222,7 @@ function forgottenLessons(context, coachId, isoDay) {
     });
   };
 
-  const courses = context.products
-    .filter((product) => product.type === 'Kroužek' && product.place)
-    .map((product) => ({
-      id: product.id,
-      key: forgottenCourseKey(product.id),
-      place: product.place,
-      // Město kroužku nemusí být to z názvu místa („Jesenice · ZŠ Zdiměřice“ leží ve Zdiměřicích).
-      places: [product.place, `${product.city} · ${product.venue}`],
-      range: parseSessionTimeRange(product.primary_meta),
-      today: parseScheduleDays(product.primary_meta).includes(dayName),
-      coachIds: product.coach_ids || [],
-    }));
+  const courses = context.courses.map((course) => ({ ...course, today: course.days.includes(dayName) }));
   for (const course of courses) {
     if (course.today && course.coachIds.includes(coachId)) add(course.key, { ...course, alias: course.id });
   }
@@ -18272,6 +18282,116 @@ function forgottenRecordCourse(record) {
   return record.id.startsWith(prefix) && /-\d{4}-\d{2}-\d{2}$/.test(record.id) ? record.id.slice(prefix.length, -11) : null;
 }
 
+// Zápis dětí má id children-coach-session-<trenér>-<trénink>-<RRRR-MM-DD>. Zpětný zápis klubu trenéra nemá.
+function forgottenChildRow(row) {
+  const match = /^children-coach-session-([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})-(.+)-\d{4}-\d{2}-\d{2}$/i.exec(row.id);
+  return match ? { coachId: match[1].toLowerCase(), used: match[2] } : { coachId: null, used: null };
+}
+
+// Na který trénink dítě přišlo, když jich je na místě ten den víc. Počítá se stejně jako v adminu (lessonStartFor
+// v admin-dashboard.tsx): trenér mohl nechat vybranou první hodinu a pípat už děti z druhé.
+function forgottenChildStart(starts, rowStart, timeText) {
+  if (starts.length === 0) return null;
+  const minutes = parseSessionTimeRange(timeText)?.start ?? null;
+  if (!starts.includes(rowStart)) {
+    return minutes === null ? starts[0] : starts.reduce((best, start) => (Math.abs(minutes - start) < Math.abs(minutes - best) ? start : best));
+  }
+  if (minutes === null) return rowStart;
+  const later = starts.filter((start) => start > rowStart && start <= minutes);
+  if (later.length > 0) return later[later.length - 1];
+  const earlier = starts.filter((start) => start < rowStart);
+  return minutes <= rowStart - 45 && earlier.length > 0 ? earlier[earlier.length - 1] : rowStart;
+}
+
+// Co je ten den v klubu zapsané: děti po jednom a hodiny všech trenérů. `start` rozlišuje tréninky jen tam,
+// kde jich je na místě ten den víc, jinak je null.
+function forgottenRecordsOn(context, isoDay) {
+  const dayName = forgottenDayName(isoDay);
+  const placeOf = (place) => context.courses.find((course) => course.places.includes(place))?.place || place;
+  const startsAt = (place) => {
+    const today = context.courses.filter((course) => course.place === place && course.range && course.days.includes(dayName));
+    const starts = Array.from(new Set(today.map((course) => course.range.start))).sort((a, b) => a - b);
+    return starts.length > 1 ? starts : [];
+  };
+  // `used` je kroužek z nabídky, nebo číslo lekce, kterou si trenér přidal sám.
+  const startOf = (coachId, used) => {
+    const session = context.sessions.find((item) => item.id === `coach-session-${coachId}-${used}`);
+    const range = session
+      ? parseSessionTimeRange(`${session.day || ''} ${session.time || ''}`)
+      : context.courses.find((course) => course.key === forgottenCourseKey(used))?.range;
+    return range ? range.start : null;
+  };
+
+  const hours = context.records.filter((record) => forgottenRecordDay(record) === isoDay).map((record) => {
+    const place = placeOf(record.place);
+    const start = startOf(record.coach_id, forgottenRecordCourse(record));
+    return { place, start: startsAt(place).includes(start) ? start : null, coachId: record.coach_id, hours: numericOrFallback(record.duration_hours, 1) };
+  });
+  const children = context.children.filter((row) => row.id.endsWith(isoDay)).flatMap((row) => {
+    const place = placeOf(row.location);
+    const { coachId, used } = forgottenChildRow(row);
+    const rowStart = startOf(coachId, used);
+    return (Array.isArray(row.attendees) ? row.attendees : []).filter((child) => child?.name).map((child) => ({
+      place,
+      start: forgottenChildStart(startsAt(place), rowStart, child.time),
+      name: String(child.name).trim().toLowerCase(),
+      // Co klub doplnil zpětně, nedokazuje, že tam trenér byl.
+      coachId: String(child.method || '').startsWith('Zpětně') ? null : coachId,
+    }));
+  });
+  return { isoDay, placeOf, startsAt, hours, children };
+}
+
+const forgottenCame = (count) => (count === 1 ? 'přišlo 1\u00a0dítě' : count < 5 ? `přišly ${count}\u00a0děti` : `přišlo ${count}\u00a0dětí`);
+
+// Ověření pro toho, kdo zprávu vyřizuje (David 17. 12. 2026): byl ten den trénink a nemá ho už zapsaný jiný trenér?
+// `ok: false` = něco nesedí. Druhý trenér nevadí, když děti načítal i ten, kdo píše: byli tam oba.
+function forgottenChecks(context, day, coachId, lessonPlace, lessonStart = null) {
+  const place = day.placeOf(lessonPlace);
+  const start = day.startsAt(place).includes(lessonStart) ? lessonStart : null;
+  const here = (entry) => entry.place === place && (start === null || entry.start === null || entry.start === start);
+  const name = (id) => context.names.get(id) || 'Trenér';
+  const children = day.children.filter(here);
+  // Dítě se počítá jednou, i když bylo na obou hodinách nebo ho načetli dva trenéři.
+  const headcount = (list) => new Set(list.map((child) => child.name)).size;
+  const count = headcount(children);
+  const own = headcount(children.filter((child) => child.coachId === coachId));
+  const checks = [];
+
+  if (count > 0) {
+    let scanned = '';
+    if (own === count) scanned = ` Zapsané ${count === 1 ? 'ho' : 'je'} má ${name(coachId)}.`;
+    else if (own > 0) scanned = ` Z toho ${own} má ${own < 5 ? 'zapsané' : 'zapsaných'} ${name(coachId)}.`;
+    checks.push({ ok: true, text: `Trénink proběhl, ${forgottenCame(count)}.${scanned}` });
+  } else if (context.courses.some((course) => course.place === place) || !context.products.some((product) => product.place === place)) {
+    // Na workshopu a táboře se docházka dětí nezapisuje, tam by prázdno nic neznamenalo.
+    const thatDay = headcount(day.children.filter((child) => child.place === place));
+    checks.push({ ok: false, text: thatDay > 0 ? `Na téhle hodině není zapsané žádné dítě. Ten den sem ale ${forgottenCame(thatDay)}.` : 'Není zapsané žádné dítě, trénink možná nebyl.' });
+  }
+
+  const hours = new Map();
+  for (const entry of day.hours.filter(here)) {
+    if (entry.coachId !== coachId) hours.set(entry.coachId, (hours.get(entry.coachId) || 0) + entry.hours);
+  }
+  const scanners = new Set(children.map((child) => child.coachId).filter((id) => id && id !== coachId && !hours.has(id)));
+  const others = [];
+  if (hours.size > 0) {
+    const lead = own > 0
+      ? (hours.size === 1 ? 'Zapsaný je tu i jiný trenér' : 'Zapsaní jsou tu i jiní trenéři')
+      : (hours.size === 1 ? 'Už je tu zapsaný jiný trenér' : 'Už jsou tu zapsaní jiní trenéři');
+    others.push(`${lead}: ${Array.from(hours, ([id, sum]) => `${name(id)}, ${forgottenHours(sum)}`).join('; ')}.`);
+  }
+  if (scanners.size > 0) {
+    others.push(`${scanners.size === 1 ? 'Děti tu má zapsané jiný trenér' : 'Děti tu mají zapsané jiní trenéři'}: ${Array.from(scanners, name).join(', ')}.`);
+  }
+  checks.push(others.length > 0 ? { ok: own > 0, text: others.join(' ') } : { ok: true, text: 'Jiný trenér tu zapsaný není.' });
+
+  const signedOff = context.overrides.some((change) => change.action === 'remove' && change.coach_id === coachId && change.occurrence_date === day.isoDay
+    && context.courses.some((course) => course.key === forgottenCourseKey(change.product_id) && here({ place: course.place, start: course.range ? course.range.start : null })));
+  if (signedOff && own === 0) checks.push({ ok: false, text: 'Trenér se z tréninku ten den odhlásil.' });
+  return checks;
+}
+
 // Patří žádost do kraje? Rozhoduje, kde ten den trénoval; když to rozvrh neví, stačí, že v kraji učí.
 function forgottenInRegion(regionPlaces, lessons, coachPlaces) {
   if (!regionPlaces) return true;
@@ -18287,6 +18407,10 @@ async function forgottenForStaff(orgId, regionPlaces, rows) {
     const { lessons, records } = forgottenLessons(context, row.coach_id, row.lesson_date);
     const coachPlaces = chatSortedPlaces(context.placeMap.get(row.coach_id));
     if (!forgottenInRegion(regionPlaces, lessons, coachPlaces)) return [];
+    // Vyřízená zpráva už ověření nepotřebuje.
+    const day = row.status === 'pending' ? forgottenRecordsOn(context, row.lesson_date) : null;
+    const checks = (place, start) => (day ? forgottenChecks(context, day, row.coach_id, place, start) : []);
+    const places = Array.from(new Set([...context.products.map((product) => product.place), ...coachPlaces])).filter((place) => place && inRegion(place));
     return [{
       id: row.id,
       coachId: row.coach_id,
@@ -18299,7 +18423,9 @@ async function forgottenForStaff(orgId, regionPlaces, rows) {
       resolvedAt: row.resolved_at,
       resolvedBy: row.resolved_by_name,
       recordedLessons: row.recorded_lessons || [],
-      lessons: lessons.filter((lesson) => inRegion(lesson.place)).map(({ key, place, time, hours, recorded }) => ({ key, place, time, hours, recorded })),
+      lessons: lessons.filter((lesson) => inRegion(lesson.place)).map(({ key, place, start, time, hours, recorded }) => ({ key, place, time, hours, recorded, checks: checks(place, start) })),
+      // Totéž ověření pro všechna místa, kdyby trénink byl jinde než v rozvrhu.
+      placeChecks: day ? Object.fromEntries(places.map((place) => [place, checks(place)])) : {},
       // Co má ten den zapsané mimo rozvrh i v něm, ať se nic nezapíše podruhé.
       already: records.filter((record) => inRegion(record.place)).map((record) => ({ place: record.place, hours: numericOrFallback(record.duration_hours, 1) })),
       coachPlaces: coachPlaces.filter(inRegion),
