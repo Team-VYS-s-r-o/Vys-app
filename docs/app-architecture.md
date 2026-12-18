@@ -694,6 +694,14 @@ kartičky. `teamvys_update_nfc_settings()` / `teamvys_update_org_name()` — zá
     připíše, že je permanentka vyčerpaná. Bez permanentek v klubu žádné varování. E-mail „dítě zapomnělo kartičku“
     (`POST /api/notifications/forgot-card`) server pošle, jen když ruční zápis dnes na tom místě opravdu odečetl vstup:
     `last_scan_at` píše databáze anglicky („Tuesday 15. December 2026 17:36“), zpětný zápis česky, obojí čte `passScanDayKey`.
+40. **Ruční zápis dítěte, které mezi svěřenci není** (19. 12. 2026, appka `96ba3301`). Svěřenci trenéra (`use-coach-wards.ts`)
+    jsou jen děti s jeho kroužkem v `active_course` / `extra_courses`. Ten dítě dostane nákupem permanentky nebo prvním
+    zápisem přes `teamvys_record_manual_attendance` (zpětný zápis z adminu ho nenastaví). Zaregistrované dítě bez platby
+    proto trenér dřív nezapsal vůbec („není v seznamu svěřenců“, Zdiměřice 18. 12.). Teď `logManualChild`
+    hledá i v celém klubu (`findClubChildByFullName`: RLS pustí trenéra na děti jeho klubu, háčky nerozhodují, ze
+    stejnojmenných bere jako databázová funkce nejdřív dítě s tímhle kroužkem, pak nejstarší) a funkci posílá jméno
+    přesně podle profilu. Dítě s kroužkem jinde dál dostane „Chodí do jiného kroužku“. Bez permanentky varování
+    „Nemá zaplacenou permanentku“ a věta rodiči, pokud klub permanentky vůbec prodává. Status `unknown` se už nehlásí jako zapsaný.
 
 ## 7. Deploy — rychlá tabulka
 
