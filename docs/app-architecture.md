@@ -702,6 +702,15 @@ kartičky. `teamvys_update_nfc_settings()` / `teamvys_update_org_name()` — zá
     stejnojmenných bere jako databázová funkce nejdřív dítě s tímhle kroužkem, pak nejstarší) a funkci posílá jméno
     přesně podle profilu. Dítě s kroužkem jinde dál dostane „Chodí do jiného kroužku“. Bez permanentky varování
     „Nemá zaplacenou permanentku“ a věta rodiči, pokud klub permanentky vůbec prodává. Status `unknown` se už nehlásí jako zapsaný.
+41. **Trenér pošle rodiči zprávu o platbě jedním klepnutím** (19. 12. 2026, appka `583c0c9f`). Karta „Zapsáno bez
+    zaplaceného vstupu“ po ručním zápisu i karta „Vstup se nezapsal“ po čipu, který neprošel kvůli placení
+    (`all-passes-used`, `membership-expired`, `wrong-location`, `no-active-pass`), má tlačítko „Poslat rodiči zprávu“
+    (`OutcomeAction` v `components/coach/scan-outcome.tsx`). Odešle hotový text z `lib/payment-reminder.ts` do chatu
+    trenér–rodič přes běžné `/api/chat/conversations` a `/messages`, takže rodiči přijde i oznámení s textem. Rodiče hledá
+    podle `participants.parent_profile_id` (id dítěte z karty: u čipu `assignment.wardId`, to je `pass.participantId`;
+    tabulka `nfc_chip_assignments` je prázdná). Tlačítko jen při zapnutém `module_chat`; že dítě chodí na místo trenéra,
+    hlídá server (`chatLinkedChildren`). Dítě nalezené ručně v celém klubu (past 40) tam projde, protože ruční zápis mu
+    předtím nastaví `active_course`. Chyba (rodič bez účtu, bez signálu) se plynule rozbalí pod tlačítkem.
 
 ## 7. Deploy — rychlá tabulka
 
