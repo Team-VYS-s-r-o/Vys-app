@@ -1156,6 +1156,12 @@ v `chat-ui.tsx`), ne přes `entering`.
 **Past:** `/zpravy` už patří koordinátorovi (hromadné zprávy kraji). Dvě obrazovky se stejným jménem v různých skupinách
 mají stejnou adresu a po obnovení stránky vyhraje jedna z nich, proto je chat jen v `app/chat/`
 (`app/(parent)/chat.tsx` je smazaná).
+**Sklo (19. 12. 2026, commit `aafe9113`; David: „skleněný, třeba WhatsApp“):** konverzace leží na fialovém pozadí appky
+(`ChatSurface wallpaper`), hlavička i pole na psaní nad ní plavou jako sklo (`GlassButton`, `GlassFill`, `ChatGlass`
+v `chat-ui.tsx`), zprávy pod nimi projíždějí a u okraje se ztrácejí (`EdgeVeil`). Výška hlavičky a spodku se měří
+(`onLayout`) a o tolik jsou zprávy odsazené. Seznam a „Napsat …“ zůstávají bílé. **Pasti (web):** sklo přes `<textarea>`
+rozmaže psaný text → sklo má `zIndex: -1`; padding obsahu ScrollView nespustí `onContentSizeChange` → odsazení výplňovými
+`View`; `backdrop-filter` nerozmazává pod předkem s průhledností < 1.
 **Správce klubu v appce** se přihlašuje do trenérské části a chat otevírá stejným tlačítkem. Má tam
 záložky Rodiče | Trenéři | Skupiny, vidí jména lidí, kteří klubu píšou, a odpovídá za podporu. Kdo se dívá, bere obrazovka z odpovědi
 serveru (`overview.role`), přihlášení je jen odhad, než seznam dorazí. „Napsat …“ ukáže prvních 40 jmen, zbytek najde hledání.
