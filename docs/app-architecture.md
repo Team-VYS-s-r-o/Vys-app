@@ -1182,11 +1182,24 @@ pod ní odkryje a řádky pod ní plynule odjedou. Obsah se změří neviditeln�
 Zavření je rychlejší a bez zhoupnutí, při omezeném pohybu se bublina jen prolne. V hlavičce konverzace je totéž místo pořád vidět, u trenéra i u rodiče stejně napsané
 (`headerPlaces`; ve víc než dvou městech jen města). Místa píše jedna funkce `placeLines`: bez „ · “, město se neopakuje,
 když je už v názvu školy.
-**Podrobnosti pod jménem (David 15. 12.: „to samé jako trenér a lepší animace tohoto“, commit `f4f951e1`):**
-`chat-details.tsx`. Hlavička se roztáhne dolů přes zprávy: fotka a jméno stojí, hýbe se jen spodní hrana. Řídí to jedno
-číslo `progress` (pružina, `useUnfold`), plocha má výšku předem a jen vyjíždí přes `translateY`, obsah v ní se posouvá
-opačně. Neanimovat přitom výšku hlavičky: posouvalo to jméno a každý snímek přeměřoval zprávy. Dlouhý seznam dětí se
-posouvá uvnitř.
+**Podrobnosti pod jménem (David 15. 12.: „to samé jako trenér a lepší animace tohoto“, commit `f4f951e1`; od 19. 12.
+kapka, commit `f04b7314`):** `chat-details.tsx`. Klepnutím nebo podržením (`onLongPress` 280 ms, v telefonu lehké ťuknutí)
+se kapsle se jménem sama roztáhne do skleněné karty (David 19. 12.: „nevypadá to ani, že by se ta bublina roztáhla“; do té
+doby sklo kapsle jen zmizelo a shora sjel bílý pruh). Do šířky (`spread`) je karta hotová o chlup dřív, do výšky
+(`progress`) ji dožene s lehkým zhoupnutím, obě pružiny jdou otočit uprostřed. Fotka a jméno stojí, šipka zpět a telefon
+zůstanou v horních rozích karty (rohy soustředné s kolečky, `CARD_INSET`). Sklo kreslí `GlassShape` z `chat-ui.tsx`: totéž
+sklo jako `GlassFill` kapsle, jen v jednom prvku s animovanou polohou, velikostí a zaoblením. Jakmile se karta pohne,
+kapsle svoje sklo schová, a protože jsou na začátku na stejném místě a stejně velké, nic neproblikne. Obsah karty stojí na
+místě (posouvá se přesně opačně než karta) a karta ho jen odkrývá. Odstavec se ukáže, až ho spodní hrana karty celý
+přejede (`reach`), a při zavírání zmizí dřív, než k němu dojede, takže se písmena nikde neřežou. Při omezeném pohybu je
+karta hned velká a jen se prolne. Neanimovat výšku hlavičky (posouvalo to jméno a každý snímek přeměřoval zprávy): roste
+jen karta, která leží pod hlavičkou. Dlouhý seznam rodičů se posouvá uvnitř karty.
+**Past (`ReduceMotion.System`):** Reanimated při zapnutém omezeném pohybu přeskočí na konec každou animaci, i prolnutí
+(výchozí `reduceMotion` je `System`). Kde se má při omezeném pohybu jen prolnout, patří do `withTiming` i `withDelay`
+`ReduceMotion.Never`, jinak se nic neprolne, jen přeskočí (opraveno 19. 12. i u kapky v seznamu).
+**Jak animace kontrolovat:** `~/Downloads/VYS-workshop-video/tools/app-chat-hlavicka.mjs` zpomalí v prohlížeči čas
+(`performance.now` i `requestAnimationFrame`, `window.__speed`), takže snímky po 40 ms sedí přesně; `app-chat-hlavicka-drzeni.mjs`
+zkouší podržení, otočení uprostřed a klávesnici.
 **Skupiny v appce** (commit `17c5c4bd`): řádek má místo fotky špendlík a v náhledu křestní jméno („Lenka: …“). Ve vlákně je
 nad cizí zprávou jméno a vedle ní fotka. Klepnutí na zprávu pod ní rozbalí čas, Smazat, Nahlásit a Zablokovat, vždy
 s otázkou (`Foot` v `chat-bubble.tsx`). V podrobnostech pod názvem místa je vypínač oznámení, trenéři a rodiče.
