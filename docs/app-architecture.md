@@ -711,6 +711,30 @@ kartičky. `teamvys_update_nfc_settings()` / `teamvys_update_org_name()` — zá
     tabulka `nfc_chip_assignments` je prázdná). Tlačítko jen při zapnutém `module_chat`; že dítě chodí na místo trenéra,
     hlídá server (`chatLinkedChildren`). Dítě nalezené ručně v celém klubu (past 40) tam projde, protože ruční zápis mu
     předtím nastaví `active_course`. Chyba (rodič bez účtu, bez signálu) se plynule rozbalí pod tlačítkem.
+42. **Data jednoho účtu nesmí přežít odhlášení** (19. 12. 2026, appka `2b0706a3`, web nasazen týž den, do telefonů
+    s 1.0.16). Hooky drží načtená data v proměnné modulu a načtou je znovu, jen když je mezipaměť prázdná. Odhlášení
+    appku nerestartuje, takže další účet ve stejném běhu (rodič a dítě na jednom telefonu) dostal nákupy, permanentky,
+    oznámení, dokumenty dítěte se zdravotními údaji, docházku i účty trenérů k výplatě toho předchozího. Změnu
+    přihlášeného uživatele teď hlídá jediné místo `lib/account-scope.ts` (načítá ho `hooks/use-auth.ts`, běží od
+    spuštění appky). Při změně:
+    - zvedne pořadí účtu, takže opožděné odpovědi pro předchozí účet se zahodí;
+    - zavolá úklidy hooků;
+    - smaže kopie dat účtu v telefonu (`ACCOUNT_STORAGE_KEYS`, vlastník v `vys.accountOwner`);
+    - obrazovkám, které zůstaly otevřené pro nový účet, načte data znovu.
+
+    Odhlášení je jen `SIGNED_OUT` (past 32). Obnovení tokenu téhož účtu nic nemaže a obrazovka, která při odhlášení mizí,
+    se nepřekresluje naprázdno. Fronta NFC skenů bez signálu (`vys.pendingScans.v1`) zůstává, protože je to docházka dětí.
+    Předvolby zařízení a pomůcky k přihlášení (`vys.role`, `vys.authProfile`, souhlas s cookies, tutoriály) taky zůstávají.
+    Chat (`use-chat.ts`) hlídání účtu přebírá odtud.
+
+    **Nový hook s mezipamětí v modulu musí:**
+    - zaregistrovat `onAccountChange`: vymazat paměť a u nového účtu s otevřenou obrazovkou poslat prázdný stav a vrátit
+      funkci, která data načte znovu;
+    - načítat přes `loadForAccount(načti, ulož)`;
+    - přidat klíč s daty účtu v AsyncStorage do `ACCOUNT_STORAGE_KEYS`.
+
+    Test: `node scripts/account-switch-test.mjs` spustí skutečné hooky v Node s podvrženým Supabase a úložištěm. Na kódu
+    před opravou ukáže 29 chyb.
 
 ## 7. Deploy — rychlá tabulka
 
@@ -1140,7 +1164,8 @@ tréninku; trenér uvidí jen svoje, admin všechny a rodič taky svoje“).** N
 **Appka** (`vys-aplikace`, nový vzhled 15. 12. 2026, commit `ed40ecec`; David: „ten design chatového prostředí se mi
 nelíbí, ať v chatu není ten bar dole a chybí nenápadná šipka zpět“): `lib/chat-api.ts`, `hooks/use-chat.ts` (sdílený stav
 přes `useSyncExternalStore`: seznam, nepřečtené, vlákna a rozepsané zprávy; jeden Realtime kanál, obnova při návratu do
-popředí, pojistka 60 s; po odhlášení nebo přihlášení jiného účtu se všechno zahodí), `lib/chat-format.ts` (časy, skupiny
+popředí, pojistka 60 s; po odhlášení nebo přihlášení jiného účtu se všechno zahodí, hlídá to `lib/account-scope.ts`,
+past 42), `lib/chat-format.ts` (časy, skupiny
 zpráv, texty), `lib/chat-routes.ts` (adresy a cesta zpět). Které záložky kdo má, je v `CHAT_TABS` a `chatTabOf`
 v `lib/chat-api.ts`. Chat je vlastní skupina `app/chat/` **mimo záložky**, takže v něm není spodní lišta:
 `/chat` (seznam, záložku drží `?zalozka=podpora|rodice|treneri|skupiny`), `/chat/konverzace?id=` a `/chat/nova?zalozka=` (komu
