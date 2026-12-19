@@ -1197,9 +1197,16 @@ jen karta, která leží pod hlavičkou. Dlouhý seznam rodičů se posouvá uvn
 **Past (`ReduceMotion.System`):** Reanimated při zapnutém omezeném pohybu přeskočí na konec každou animaci, i prolnutí
 (výchozí `reduceMotion` je `System`). Kde se má při omezeném pohybu jen prolnout, patří do `withTiming` i `withDelay`
 `ReduceMotion.Never`, jinak se nic neprolne, jen přeskočí (opraveno 19. 12. i u kapky v seznamu).
+**Past (`onLayout` na prvku, který změní roli, web):** react-native-web kreslí `Pressable` s rolí `button` jako `<button>`,
+bez role jako `<div>`. Když se role změní (kapsle dostane `onPress`, až dorazí podrobnosti konverzace), prohlížeč dostane
+nový prvek a `onLayout` u něj už nehlídá (`useElementLayout` se znovu nenapojí). Kapsle tak u konverzace otevřené odkazem
+zůstala 0 × 0 a karta rostla z bodu v rohu (David 19. 12.: „je to bugnuté“, opraveno commitem `d774adf9`). Ze seznamu
+podrobnosti často dorazí dřív, proto se to tam neukázalo. `onLayout` proto patří na prvek uvnitř, který se s novým
+prvkem vytvoří znovu, nebo na prvek, jehož role se nemění.
 **Jak animace kontrolovat:** `~/Downloads/VYS-workshop-video/tools/app-chat-hlavicka.mjs` zpomalí v prohlížeči čas
-(`performance.now` i `requestAnimationFrame`, `window.__speed`), takže snímky po 40 ms sedí přesně; `app-chat-hlavicka-drzeni.mjs`
-zkouší podržení, otočení uprostřed a klávesnici.
+(`performance.now` i `requestAnimationFrame`, `window.__speed`), takže snímky po 40 ms sedí přesně, a ověří, že sklo karty
+před otevřením sedí přesně na kapsli. `DIRECT=<id konverzace>` ji otevře rovnou odkazem (jako z upozornění nebo po obnovení
+stránky), ne ze seznamu: zkoušet obojí. `app-chat-hlavicka-drzeni.mjs` zkouší podržení, otočení uprostřed a klávesnici.
 **Skupiny v appce** (commit `17c5c4bd`): řádek má místo fotky špendlík a v náhledu křestní jméno („Lenka: …“). Ve vlákně je
 nad cizí zprávou jméno a vedle ní fotka. Klepnutí na zprávu pod ní rozbalí čas, Smazat, Nahlásit a Zablokovat, vždy
 s otázkou (`Foot` v `chat-bubble.tsx`). V podrobnostech pod názvem místa je vypínač oznámení, trenéři a rodiče.
