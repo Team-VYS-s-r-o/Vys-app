@@ -1173,10 +1173,13 @@ ZŠ Komenského, zaplaceno“), klepnutí na hlavičku rozbalí podrobnosti, tel
 (šířka z `onLayout`), ne přes `numberOfLines`. Počet nepřečtených je jen fialové číslo, bez kolečka. Chyba odeslání
 se ukáže jednou, pod zprávou, i s důvodem od serveru. Pole `who`, `due`, `photoUrl`, `places`, `orgName` posílá server.
 **Podržení řádku (David 15. 12.: „když dlouze podržím, chci vědět, kde to je, trenér, a v chatu to bude nahoře
-v hlavičce“):** pod řádkem se rozbalí, kde trenér trénuje (rodič vidí jen místa, kam chodí jeho děti), u rodiče kam chodí
+v hlavičce“):** ukáže se, kde trenér trénuje (rodič vidí jen místa, kam chodí jeho děti), u rodiče kam chodí
 jeho děti (sourozenci na různých místech každý zvlášť) a u podpory název klubu. Klepnutí dál otevírá konverzaci, otevřený je
-vždy jen jeden řádek. Funguje i ve výběru „Napsat …“. Texty skládá `holdInfo` v `lib/chat-format.ts`, gesto `useHeldRow`
-v `chat-rows.tsx`. V hlavičce konverzace je totéž místo pořád vidět, u trenéra i u rodiče stejně napsané
+vždy jen jeden řádek. Funguje i ve výběru „Napsat …“. Texty skládá `holdInfo` v `lib/chat-format.ts`.
+Od 19. 12. (commit `70703518`; David: „ať se hezky plynule roztáhne jako kapka“) je to skleněná bublina, která vyteče zpod
+fotky (`chat-hold.tsx`: `useHeldRow`, `HoldDrop`): nejdřív steče dolů, pak se rozleje do šířky s lehkým zhoupnutím, text se
+pod ní odkryje a řádky pod ní plynule odjedou. Obsah se změří neviditelně předem, bublina teče přesně k jeho velikosti.
+Zavření je rychlejší a bez zhoupnutí, při omezeném pohybu se bublina jen prolne. V hlavičce konverzace je totéž místo pořád vidět, u trenéra i u rodiče stejně napsané
 (`headerPlaces`; ve víc než dvou městech jen města). Místa píše jedna funkce `placeLines`: bez „ · “, město se neopakuje,
 když je už v názvu školy.
 **Podrobnosti pod jménem (David 15. 12.: „to samé jako trenér a lepší animace tohoto“, commit `f4f951e1`):**
@@ -1211,6 +1214,11 @@ Záložka **Skupiny** (commit `57d33fc`) ukazuje všechna místa klubu, hledá s
 vznikne sama). Klepnutí na zprávu nabídne smazání, klepnutí na název místa vypínač oznámení, trenéry a rodiče s dětmi.
 Dohled je v záložce Trenéři dole pod rozbalovacím řádkem „Zprávy trenérů s rodiči“ (jen čtení, dole „Napsat rodiči“ /
 „Napsat trenérovi“). Vypnutý modul sekci schová (`hiddenSectionsFor`).
+**Sklo v adminu (19. 12. 2026, commit `c3243ae`):** konverzace vpravo vypadá jako v appce. Má fialovou tapetu, bílé
+bubliny a plovoucí skleněnou hlavičku i pole na psaní; nahoře a dole jsou závoje (třídy `vys-chat-*` v `globals.css`).
+Odsazení zpráv drží `useFloatingEdges` přes CSS proměnné `--chat-top` a `--chat-bottom`, takže se React nepřekresluje.
+Když pole s textem vyroste, poslední zpráva zůstane nad ním. Podrobnosti jsou bílý list a sklo hlavičky se na něm
+rozplyne (`data-flat`). Seznam vlevo a Docházka (formulář) zůstávají bílé.
 
 **Ukázka:** appka `lib/demo/demo-chat.ts`, admin `src/lib/demo/demo-chat.ts`. Hotové konverzace a po odeslání zprávy
 automatická odpověď, která sama říká, že je ukázková. Data ukázky appky a adminu nejsou propojená.
