@@ -28,7 +28,7 @@ export default function CoursesPage() {
     <div className="bg-[#0B0B10] text-white">
       <PageHero
         eyebrow="Pravidelné kroužky"
-        title="Parkour kroužek u tebe ve městě"
+        title="Parkour kroužky u tebe ve městě"
         accent="ve městě"
       />
 

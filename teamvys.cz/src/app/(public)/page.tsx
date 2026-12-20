@@ -1,7 +1,7 @@
 import { HomeHero } from '@/components/home/hero';
 
 export const metadata = {
-  title: { absolute: 'Team VYS — parkour kroužky, tábory a workshopy s youtuberem pro děti' },
+  title: { absolute: 'Parkour kroužky, tábory a workshopy s youtuberem pro děti · Team VYS' },
   description:
     'Parkour kroužky pro děti, příměstské tábory a workshopy s youtuberem po celém Česku. Certifikovaní trenéři, bezpečný progres a appka pro děti, rodiče i trenéry.',
   alternates: { canonical: '/' },

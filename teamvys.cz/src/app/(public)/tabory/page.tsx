@@ -23,8 +23,8 @@ export default function CampsPage() {
     <div className="bg-[#0B0B10] text-white">
       <PageHero
         eyebrow="Příměstské tábory"
-        title="Týden pohybu, her a parkour výzev"
-        accent="parkour výzev"
+        title="Parkour tábor plný pohybu, her a výzev"
+        accent="her a výzev"
       />
 
       {/* Turnusy, nebo „připravujeme" */}

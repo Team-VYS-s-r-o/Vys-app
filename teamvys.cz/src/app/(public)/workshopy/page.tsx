@@ -33,10 +33,16 @@ async function nextWorkshop(): Promise<PublicProductRow | null> {
 
 export async function generateMetadata(): Promise<Metadata> {
   const workshop = await nextWorkshop();
-  const baseTitle = 'Workshopy s youtuberem pro děti';
+  const baseTitle = 'Parkour workshopy s youtuberem pro děti';
   const baseDescription =
-    'Jednorázové workshopy s youtuberem pro děti — triky, challenge a bezpečný progres pod vedením trenérů Team VYS. Vstupenka s QR kódem v aplikaci.';
-  const title = workshop?.title ? `${workshop.title} · ${(workshop.primary_meta ?? '').split('·')[0].trim()}` : baseTitle;
+    'Parkour workshopy s youtuberem pro děti — triky, challenge a bezpečný progres pod vedením trenérů Team VYS. Vstupenka s QR kódem v aplikaci.';
+  // Lidé hledají „parkour workshop“ — slovo parkour musí být v titulku, i když ho název akce nemá.
+  const named = workshop?.title
+    ? /parkour/i.test(workshop.title)
+      ? workshop.title
+      : `Parkour ${workshop.title.charAt(0).toLowerCase()}${workshop.title.slice(1)}`
+    : null;
+  const title = named ? `${named} · ${(workshop?.primary_meta ?? '').split('·')[0].trim()}` : baseTitle;
   const description = workshop?.title
     ? `${workshop.title} — ${workshop.primary_meta ?? ''}${workshop.city ? `, ${workshop.city}` : ''}. Vstupenka s QR kódem v aplikaci Team VYS.`
     : baseDescription;

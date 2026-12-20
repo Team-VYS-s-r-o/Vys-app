@@ -22,7 +22,7 @@ const SITE_URL = process.env.NEXT_PUBLIC_SITE_URL?.startsWith('https')
 
 export const metadata: Metadata = {
   title: {
-    default: 'Team VYS — parkour kroužky, tábory a workshopy s youtuberem pro děti',
+    default: 'Parkour kroužky, tábory a workshopy s youtuberem pro děti · Team VYS',
     template: '%s · Team VYS',
   },
   description:
