@@ -18373,7 +18373,7 @@ function forgottenRecordsOn(context, isoDay) {
   const hours = context.records.filter((record) => forgottenRecordDay(record) === isoDay).map((record) => {
     const place = placeOf(record.place);
     const start = startOf(record.coach_id, forgottenRecordCourse(record));
-    return { place, start: startsAt(place).includes(start) ? start : null, coachId: record.coach_id, hours: numericOrFallback(record.duration_hours, 1) };
+    return { id: record.id, place, start: startsAt(place).includes(start) ? start : null, lessonStart: start, coachId: record.coach_id, hours: numericOrFallback(record.duration_hours, 1) };
   });
   const children = context.children.filter((row) => row.id.endsWith(isoDay)).flatMap((row) => {
     const place = placeOf(row.location);
@@ -18439,6 +18439,151 @@ function forgottenChecks(context, day, coachId, lessonPlace, lessonStart = null)
   if (signedOff && own === 0) checks.push({ ok: false, text: 'Trenér se z tréninku ten den odhlásil.' });
   return checks;
 }
+
+// ─── Hodiny trenérů bez dětí ────────────────────────────────────────────────
+// David 21. 12. 2026: trenér si zapsal i hodinu, na kterou žádné dítě nepřišlo, a dostal by za ni zaplaceno.
+// Admin takové hodiny ukazuje u trenéra, správcům klubu o nich ráno přijde e-mail. Děti se k hodinám
+// přiřazují stejně jako u zapomenuté docházky (forgottenRecordsOn), ať obě místa říkají totéž.
+const EMPTY_HOURS_DAYS = 62;
+// Trenér se zapisuje na začátku tréninku a děti načítá až potom. Čerstvý dnešní zápis se ještě nehlásí.
+const EMPTY_HOURS_GRACE_MS = 3 * 60 * 60 * 1000;
+
+const emptyHoursShiftDay = (isoDay, days) => new Date(Date.parse(`${isoDay}T00:00:00Z`) + days * 86400000).toISOString().slice(0, 10);
+
+async function emptyCoachHours(orgId, { fromDay, toDay, now = Date.now() }) {
+  const records = (await chatAllRows(() => supabase
+    .from('coach_attendance_records')
+    .select('id,coach_id,date_text,place,duration_hours,amount,created_at,paid_period_key')
+    .eq('org_id', orgId)
+    // Zápis nevznikne dřív než trénink; den navíc kryje rozdíl mezi Prahou a UTC.
+    .gte('created_at', emptyHoursShiftDay(fromDay, -1))))
+    .map((record) => ({ ...record, day: forgottenRecordDay(record) }))
+    .filter((record) => record.day && record.day >= fromDay && record.day <= toDay);
+  if (records.length === 0) return [];
+
+  const lessons = new Map();
+  for (const record of records) lessons.set(`${record.coach_id}|${record.day}`, { coach_id: record.coach_id, lesson_date: record.day, status: 'pending' });
+  const [context, everScanned] = await Promise.all([
+    forgottenContext(orgId, Array.from(lessons.values())),
+    chatAllRows(() => supabase.from('child_attendance_records').select('id,location').eq('org_id', orgId)),
+  ]);
+  const placeOf = (place) => context.courses.find((course) => course.places.includes(place))?.place || place;
+  // Odkdy se na místě děti zapisují. Kde se nezapisují vůbec (nebo tehdy ještě ne), prázdná hodina nic neříká.
+  const scanningSince = new Map();
+  for (const row of everScanned) {
+    const place = placeOf(row.location);
+    const isoDay = /\d{4}-\d{2}-\d{2}$/.exec(row.id)?.[0];
+    if (isoDay && (!scanningSince.has(place) || isoDay < scanningSince.get(place))) scanningSince.set(place, isoDay);
+  }
+  const today = pragueDayKey(new Date(now));
+  const days = new Map();
+  const found = [];
+  for (const record of records) {
+    if (record.day === today && now - Date.parse(record.created_at) < EMPTY_HOURS_GRACE_MS) continue;
+    if (!days.has(record.day)) days.set(record.day, forgottenRecordsOn(context, record.day));
+    const day = days.get(record.day);
+    const entry = day.hours.find((item) => item.id === record.id);
+    if (!entry) continue;
+    // Na workshopu a táboře se docházka dětí nezapisuje, tam by prázdno nic neznamenalo.
+    if (!context.courses.some((course) => course.place === entry.place) && context.products.some((product) => product.place === entry.place)) continue;
+    const headcount = (list) => new Set(list.map((child) => child.name)).size;
+    const atPlace = day.children.filter((child) => child.place === entry.place);
+    // Zápis bez známé hodiny (doplněný klubem, starý tvar id) se nedá přiřadit: stačí mu jakékoli dítě toho dne.
+    const here = atPlace.filter((child) => entry.start === null || child.start === null || child.start === entry.start);
+    if (headcount(here) > 0) continue;
+    const others = headcount(atPlace);
+    if (others === 0 && !(scanningSince.get(entry.place) < record.day)) continue;
+    const time = entry.lessonStart === null ? '' : formatMinutes(entry.lessonStart);
+    found.push({
+      id: record.id,
+      coachId: record.coach_id,
+      coachName: context.names.get(record.coach_id) || 'Trenér',
+      place: record.place,
+      date: record.day,
+      time,
+      hours: entry.hours,
+      amount: numericOrFallback(record.amount, 0),
+      paid: Boolean(record.paid_period_key),
+      text: others > 0
+        ? `Na hodině${time ? ` od ${time}` : ''} není zapsané žádné dítě. Ten den tu ${others === 1 ? 'je zapsané 1\u00a0dítě' : others < 5 ? `jsou zapsané ${others}\u00a0děti` : `je zapsaných ${others}\u00a0dětí`}, jen na jiné hodině.`
+        : 'Ten den tu není zapsané žádné dítě, trénink možná nebyl.',
+    });
+  }
+  return found.sort((a, b) => b.date.localeCompare(a.date) || a.coachName.localeCompare(b.coachName, 'cs') || a.time.localeCompare(b.time));
+}
+
+app.get('/api/admin/coach-attendance/empty-hours', asyncRoute(async (request, response) => {
+  requireServices();
+  const orgId = await adminOrgId(await requireAdmin(request));
+  const today = pragueDayKey();
+  response.json({ hours: await emptyCoachHours(orgId, { fromDay: emptyHoursShiftDay(today, -EMPTY_HOURS_DAYS), toDay: today }) });
+}));
+
+const emptyHoursMoney = (amount) => `${String(Math.round(amount)).replace(/\B(?=(\d{3})+(?!\d))/g, '\u00a0')}\u00a0Kč`;
+
+function emptyHoursEmail(isoDay, hours, brand) {
+  const day = forgottenDay(isoDay);
+  const { day: dayNumber, month } = forgottenIsoParts(isoDay);
+  const one = hours.length === 1;
+  const subject = one
+    ? `Hodina bez dětí: ${hours[0].coachName}, ${hours[0].place.replace(' · ', ', ')}, ${dayNumber}. ${month}.`
+    : `Zapsané hodiny bez dětí: ${hours.length}, ${dayNumber}. ${month}.`;
+  const line = (hour) => `${hour.place.replace(' · ', ', ')}${hour.time ? `, od ${hour.time}` : ''}, ${forgottenHours(hour.hours)}, ${emptyHoursMoney(hour.amount)}. ${hour.text}`;
+  const intro = one
+    ? `Za ${day} má trenér zapsanou hodinu, na které není zapsané žádné dítě. Jestli trénink nebyl, hodinu před výplatou smažte.`
+    : `Za ${day} mají trenéři zapsané hodiny, na kterých není zapsané žádné dítě. Kde trénink nebyl, hodinu před výplatou smažte.`;
+  const outro = 'Hodinu smažete v adminu: Trenéři, otevřít trenéra, záložka Docházka, koš u hodiny.';
+  return {
+    subject,
+    text: [intro, '', ...hours.map((hour) => `${hour.coachName}: ${line(hour)}`), '', outro, `${WEB_APP_URL}/admin`].join('\n'),
+    html: brandEmailHtml({
+      brand,
+      heading: one ? 'Zapsaná hodina bez dětí' : 'Zapsané hodiny bez dětí',
+      intro,
+      rows: hours.map((hour) => [hour.coachName, line(hour)]),
+      extraHtml: `<p style="margin:18px 0 0"><a href="${WEB_APP_URL}/admin" style="color:#7C3AED;font-weight:700">Otevřít admin</a></p>`,
+      outro,
+    }),
+  };
+}
+
+// Jednou denně ráno (Vercel cron): včerejší hodiny bez dětí pošle správcům klubu. Jen včerejšek, takže
+// se žádná hodina neposílá dvakrát; co klub doplní zpětně, ukáže jen admin.
+// `day=RRRR-MM-DD` vezme jiný den, `dry=1` jen vypíše, komu by co šlo, a nic neodešle.
+app.get('/api/cron/empty-coach-hours', asyncRoute(async (request, response) => {
+  const secret = process.env.CRON_SECRET;
+  if (!secret) throw httpError('CRON_SECRET není nastavený, kontrola hodin neběží.', 503);
+  if (request.get('authorization') !== `Bearer ${secret}`) throw httpError('Neplatný klíč.', 401);
+  requireServices();
+  const asked = optionalString(request.query.day);
+  if (asked && !/^\d{4}-\d{2}-\d{2}$/.test(asked)) throw httpError('Den zadej jako RRRR-MM-DD.', 400);
+  const isoDay = asked || pragueDayKey(new Date(), -1);
+  const dry = request.query.dry === '1';
+
+  const recent = await chatAllRows(() => supabase.from('coach_attendance_records').select('id,org_id').gte('created_at', emptyHoursShiftDay(isoDay, -1)));
+  const orgIds = Array.from(new Set(recent.map((row) => row.org_id).filter(Boolean)));
+  const emailer = paymentEmailer();
+  const results = [];
+  for (const orgId of orgIds) {
+    try {
+      const hours = await emptyCoachHours(orgId, { fromDay: isoDay, toDay: isoDay });
+      if (hours.length === 0) continue;
+      const { data: admins, error } = await supabase.from('app_profiles').select('email').eq('role', 'admin').eq('org_id', orgId);
+      if (error) throw error;
+      const recipients = Array.from(new Set((admins || []).map((row) => normalizedEmail(row.email)).filter(Boolean)));
+      const brand = await emailBrandForOrg(orgId);
+      const email = emptyHoursEmail(isoDay, hours, brand);
+      const sent = !dry && Boolean(emailer) && recipients.length > 0;
+      if (sent) await emailer.sendMail({ ...emailSenderFor(brand), to: recipients.join(', '), subject: email.subject, text: email.text, html: email.html });
+      results.push({ orgId, hours: hours.length, recipients: recipients.length, sent, ...(dry ? { subject: email.subject, text: email.text } : {}) });
+    } catch (error) {
+      console.error(`Empty coach hours failed for org ${orgId}:`, error?.message || error);
+      results.push({ orgId, error: true });
+    }
+  }
+  console.log('Empty coach hours:', JSON.stringify({ day: isoDay, dry, orgs: results.map(({ orgId, hours, recipients, sent, error }) => ({ orgId, hours, recipients, sent, error })) }));
+  response.json({ ok: true, day: isoDay, dry, orgs: results });
+}));
 
 // Patří žádost do kraje? Rozhoduje, kde ten den trénoval; když to rozvrh neví, stačí, že v kraji učí.
 function forgottenInRegion(regionPlaces, lessons, coachPlaces) {

@@ -1381,3 +1381,27 @@ Do vlákna i do náhledu v seznamu je server přimíchá jen trenérovi.
   v budoucnu se odmítne. Formulář ukazuje to, co server opravdu uložil.
 
 Ukázka: appka `testtrener1` a admin `testadmin1` (`src/lib/demo/demo-forgotten.ts`), data nejsou propojená.
+
+## Hodiny trenérů bez dětí (od 21. 12. 2026)
+
+David: „druhou hodinu nikdo nepřišel … nelíbí se mi platit někoho, když neučil.“ Trenérova appka zapíše na místě se dvěma hodinami
+obě najednou, i když na jednu žádné dítě nepřišlo. Hodina se sama nemaže ani neblokuje, klub ji jen uvidí a před výplatou smaže.
+
+- **Server** (oddíl „Hodiny trenérů bez dětí“ v `server.js`, `emptyCoachHours`): pro zápisy trenérů za posledních 62 dní spočítá,
+  kolik dětí je na té hodině zapsaných. Děti přiřazuje k hodinám stejně jako ověření u zapomenuté docházky (`forgottenRecordsOn`).
+  `GET /api/admin/coach-attendance/empty-hours` (jen správce) vrací `{ hours: [{ id, coachId, coachName, place, date, time, hours, amount, paid, text }] }`,
+  `id` je id řádku `coach_attendance_records`, větu `text` skládá server.
+- **Kdy se hodina hlásí:** (a) ten den jsou na místě děti zapsané, ale všechny na jiné hodině, nebo (b) ten den tam není zapsané žádné
+  dítě a na místě se děti už dřív zapisovaly. **Kdy ne:** místo, kde se děti nezapisují vůbec (Písečná) nebo se tehdy ještě
+  nezapisovaly; workshop a tábor; dnešní zápis mladší než 3 hodiny (trenér se zapisuje na začátku, děti načítá potom); zápis bez známé
+  hodiny (doplněný klubem, starý tvar id) na místě se dvěma hodinami, tomu stačí jakékoli dítě toho dne.
+- **Past:** když trenér načte děti první hodiny až po začátku druhé, přiřadí se podle času k druhé a první vypadá prázdná. Proto věta říká
+  „není zapsané“, ne „nepřišlo“, a rozhoduje člověk.
+- **E-mail:** cron `/api/cron/empty-coach-hours` (denně 5:30 UTC, `CRON_SECRET`) pošle správcům klubu (`app_profiles.role = 'admin'`)
+  včerejší hodiny bez dětí, jeden e-mail na klub; bez nálezu nic. Jen včerejšek, takže se nic neposílá dvakrát a zpětně doplněné hodiny
+  ukáže jen admin. `?day=RRRR-MM-DD&dry=1` vypíše, co by odešlo, a nic nepošle. Jména dětí v e-mailu nejsou.
+- **Admin** (`admin-dashboard.tsx`, `EmptyCoachHoursContext`): oranžová věta u hodiny v kartě trenéra → Docházka (u vyplacené hodiny
+  šedá), počet v podtitulu „Celá docházka trenéra“, „1 hodina bez dětí“ v řádku trenéra a ve Výplatách u nevyplaceného měsíce, kulička
+  u Trenérů v menu (zhasne po otevření sekce, id `emptyhour:<zápis>`). Počítají se jen nevyplacené. Smazání košem hodinu z upozornění
+  hned odebere. Ukázka `testadmin1` má jednu vymyšlenou (`demo-fetch.ts`).
+- Koordinátor ani trenér to v appce nevidí.

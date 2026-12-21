@@ -23,6 +23,10 @@
     {
       "path": "/api/cron/chat-retention",
       "schedule": "30 2 * * *"
+    },
+    {
+      "path": "/api/cron/empty-coach-hours",
+      "schedule": "30 5 * * *"
     }
   ]
 }
