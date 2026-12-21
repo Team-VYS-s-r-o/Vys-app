@@ -337,6 +337,10 @@ na Express.
 UI vzory: `Panel`, `SectionTitle`, `FinanceCollapse`, `EmptyState`;
 styl `rounded-[14px] bg-brand-purple … font-black`.
 
+**Průhlednost barev v Tailwindu jen po pěti** (`/5`, `/10` … `/95`): `text-white/48` ani `border-brand-purple/8` nevytvoří žádné CSS
+a build nic nehlásí. Text zdědí barvu rodiče, rámeček zešedne (`#e5e7eb`), pozadí chybí. Jiný stupeň se píše `text-white/[0.48]`.
+V adminu je takových tříd ještě asi 100; opravit je znamená změnit barvy, na které je David zvyklý.
+
 **Okna detailu (`DetailModal`):** detail dítěte (`ParticipantDetailModal`) i docházka kroužku (`ActivityDetailModal`)
 jsou okna nad aktuální sekcí — `openParticipantDetail` sekci nemění (do 4. 12. 2026 přepínal na Účastníky).
 Dítě otevřené z docházky kroužku se položí nad ni; Escape zavírá jen horní okno (zásobník `openDetailModals`),
@@ -879,7 +883,7 @@ Leady z Meta formulářů **nejsou v DB** — žijí v Google Tabulkách „Lead
 - **Trenér zaplacený výjimečně ručně z banky (od 14. 12. 2026):** hlavní cesta je dál Stripe, tohle jen zapíše, že peníze už odešly jinudy — server nic neposílá.
   - `POST /api/admin/trainer-payouts/bank-transfer` (`coachId, coachName, periodKey, amount` hrubá, `netAmount` po dani, `paidOn` ISO datum): částku počítá server stejně (`calculateTrainerPayout` + 15 % daň u DPP bez růžovky); když se od adminu liší, 409 a nic se nezapíše. Jen uzavřený měsíc. Vznikne řádek v `admin_coach_payout_transfers` s `mode = 'bank_transfer'`, bez Stripe ID, `created_at_text` = den platby, a docházka dostane `paid_period_key` jako u Stripe. Jeden měsíc = jedna výplata, takže Stripe už za něj nic nepošle.
   - `DELETE /api/admin/trainer-payouts/bank-transfer/:coachId/:periodKey`: vrátí omyl přes `teamvys_undo_bank_payout()` — smaže řádek a uvolní přesně záznamy z `paid_record_ids` (dřív označená docházka zůstane). Výplatu přes Stripe vrátit nejde (409).
-  - Admin: `components/admin/bank-payout.tsx` („Zaplaceno převodem" / „Vrátit zpět") v rozbaleném řádku Výplat a na kartě trenéra pod „K výplatě". Funguje i klubům bez Stripe výplat. Migrace `20261214120000_manual_bank_payouts.sql`.
+  - Admin: `components/admin/bank-payout.tsx` („Zaplaceno převodem" / „Vrátit zpět") v rozbaleném řádku Výplat a v detailu trenéra na tmavé kartě „K výplatě" (`components/admin/coach-payout-card.tsx`, od 21. 12. 2026 vlastní soubor). Funguje i klubům bez Stripe výplat. Migrace `20261214120000_manual_bank_payouts.sql`.
 - Migrace `20261204120000_coach_payout_paid_markers.sql`: sloupce `paid_period_key` a `bonus_amount`, guard trigger, backfill podle `created_at` v období odeslaných výplat (ověřeno: označené součty = hrubé říjnové částky všech 7 převodů) a ruční výjimka Karolína Ryšková (trénink 17. 10. zapsaný 9. 11. → `2026-10`).
 
 ## Předplatná klubu ve Financích (od 13. 12. 2026)
