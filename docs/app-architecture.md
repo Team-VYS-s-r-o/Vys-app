@@ -294,8 +294,9 @@ a právní: `/obchodni-podminky`, `/ochrana-osobnich-udaju`, `/zpracovatelska-sm
 
 **Prodejní web (landing) a přihlášení — přestavba 21. 11. 2026:**
 - Sekce v `src/components/landing/`: `showcase-section` (admin v MacBooku se záložkami, koordinátor, telefony trenér/rodič/dítě),
-  `hand-story-section` (ruka s telefonem, obrazovky se střídají při scrollu), `pricing-section` (jedna cena s přepínačem
-  období, kalkulačka na dítě, zprovoznění, FAQ), `app-showcase` (App Store, návod pro rodiče). Rámečky zařízení: `device-frames.tsx`.
+  `hand-story-section` (ruka s telefonem, obrazovky se střídají při scrollu), `pricing-section` (karta Zdarma a karta Plná verze se
+  třemi cenami vedle sebe podle počtu dětí, přepínač měsíčně/ročně, zprovoznění, FAQ; obě karty drží řádky ve stejné výšce přes
+  CSS subgrid, pod 768 px jsou balíčky ceník po řádcích), `app-showcase` (App Store, návod pro rodiče). Rámečky zařízení: `device-frames.tsx`.
 - Přihlášení, registrace i nastavení hesla sdílí tmavý `src/components/auth/auth-shell.tsx` (`AuthShell`, `AuthCollapse`);
   registrace je dvoukrokový průvodce (na pozvánku tříkrokový, s moduly). Styl polí: `.auth-input` v `globals.css`.
 - **Screenshoty a videa jsou s vymyšlenými daty včetně kroužků** (`public/fotky/v2/*.webp`, `navod-*.mp4`). Přefocení:
