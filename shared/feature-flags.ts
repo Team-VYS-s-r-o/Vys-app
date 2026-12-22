@@ -52,7 +52,10 @@ export type FeatureFlagKey =
   | 'module_chat'
   // První lekce zdarma: nové dítě dostane v appce lístek s QR. Zapnutá všem;
   // vypnutí znamená, že nové QR nevzniknou, už vydaná platí dál.
-  | 'module_free_lesson';
+  | 'module_free_lesson'
+  // Plná verze (placený balíček, dohoda s Team VYS nebo Team VYS sám). Bez ní
+  // běží klub ve verzi zdarma: jen základ, bez modulů. Píše ho jen server.
+  | 'plan_full';
 
 export type FeatureFlags = Record<FeatureFlagKey, boolean> & { org_type: OrgType };
 
@@ -85,6 +88,7 @@ export const VYS_FEATURE_FLAGS: FeatureFlags = {
   module_nfc: true,
   module_chat: true,
   module_free_lesson: true,
+  plan_full: true,
 };
 
 export const EXTERNAL_FEATURE_FLAGS: FeatureFlags = {
@@ -118,6 +122,8 @@ export const EXTERNAL_FEATURE_FLAGS: FeatureFlags = {
   module_nfc: false,
   module_chat: true,
   module_free_lesson: true,
+  // Nový klub začíná zdarma; plnou verzi zapíná server (Nastavení → Předplatné).
+  plan_full: false,
 };
 
 /** Parse a raw feature_flags jsonb value; unknown/missing keys fall back to org-type defaults. */

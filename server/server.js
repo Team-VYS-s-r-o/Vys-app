@@ -150,12 +150,8 @@ app.post('/api/stripe/webhook', express.raw({ type: 'application/json' }), async
   // Org subscription lifecycle — only relevant for VYS platform webhook.
   if (!isConnectWebhook && !membershipHandled) {
     if (event.type === 'checkout.session.completed' && event.data.object.mode === 'subscription'
-      && event.data.object.metadata?.org_registration === 'true') {
-      if (ORG_SELF_REGISTRATION_ENABLED) {
-        await provisionOrganizationFromCheckout(event.data.object);
-      } else {
-        console.info('Ignoring org self-registration webhook event because self-registration is disabled.');
-      }
+      && event.data.object.metadata?.org_plan_checkout === 'true') {
+      await applyOrgPlanCheckoutSession(event.data.object);
     }
 
     if (event.type === 'invoice.paid') {
@@ -183,7 +179,7 @@ app.use(express.json({ limit: '15mb' }));
 // through — anon flows default to the exempt VYS org and each route still
 // enforces its own auth.
 const ORG_LOCKED_STATUSES = new Set(['pending_approval', 'past_due', 'canceled']);
-const ORG_WRITE_EXEMPT_PATHS = new Set(['/api/orgs/register', '/api/orgs/finalize', '/api/orgs/connect/onboarding', '/api/stripe/webhook']);
+const ORG_WRITE_EXEMPT_PATHS = new Set(['/api/orgs/register', '/api/orgs/connect/onboarding', '/api/stripe/webhook']);
 const ORG_STATUS_CACHE_TTL_MS = 60 * 1000;
 const orgStatusCache = new Map(); // orgId -> { status, expiresAt }
 
@@ -5150,6 +5146,7 @@ app.post('/api/payments/membership-subscription', asyncRoute(async (request, res
   const receiptEmail = await profileReceiptEmail(parentProfileId, request.body.receiptEmail || actor.email);
 
   const product = await ensureProductCapacity(productId, participantId);
+  await assertOrgHasRoomForChild(product.org_id, participantId);
   if (product.billing_model !== 'membership') throw httpError('Automatická obnova jde jen u členství na období.', 409);
   const months = Math.max(1, Number(product.membership_months) || 0);
   if (!months || product.membership_valid_until) throw httpError('Tohle členství má pevné datum konce — kupuje se jednorázově.', 409);
@@ -5491,6 +5488,7 @@ app.post('/api/gift-vouchers/redeem', asyncRoute(async (request, response) => {
   if (!voucher) throw httpError('Tohle není kód dárkového poukazu.', 400);
 
   const product = await ensureProductCapacity(productId, participantId);
+  await assertOrgHasRoomForChild(product.org_id, participantId);
   assertGiftVoucherFitsProduct(voucher, product);
   await assertRequiredDocumentsSigned(product, participantId, participantName);
   // Město s víc školami (Vyškov): rodič i u poukazu vybírá, kam bude dítě
@@ -5618,6 +5616,7 @@ app.post('/api/payments/checkout', asyncRoute(async (request, response) => {
   const parentProfileId = parentProfileIdForActor(actor, request.body.parentProfileId);
   const receiptEmail = await profileReceiptEmail(parentProfileId, request.body.receiptEmail || actor.email);
   const product = await ensureProductCapacity(productId, participantId);
+  await assertOrgHasRoomForChild(product.org_id, participantId);
   await assertRequiredDocumentsSigned(product, participantId, participantName);
   const originalAmount = Math.round(Number(product.price));
   const discountCode = optionalString(request.body.discountCode);
@@ -5986,6 +5985,7 @@ app.post('/api/payments/payment-intent', asyncRoute(async (request, response) =>
   const parentProfileId = parentProfileIdForActor(actor, request.body.parentProfileId);
   const receiptEmail = await profileReceiptEmail(parentProfileId, request.body.receiptEmail || actor.email);
   const product = await ensureProductCapacity(productId, participantId);
+  await assertOrgHasRoomForChild(product.org_id, participantId);
   await assertRequiredDocumentsSigned(product, participantId, participantName);
   const originalAmount = Math.round(Number(product.price));
   const discountCode = optionalString(request.body.discountCode);
@@ -7099,6 +7099,7 @@ app.post('/api/parent/foundation-requests', asyncRoute(async (request, response)
   if (!foundation) throw httpError('Neznámá nadace.', 400);
 
   const product = await ensureProductCapacity(productId, participantId);
+  await assertOrgHasRoomForChild(product.org_id, participantId);
   const orgId = product.org_id || VYS_ORG_ID;
   const { org, settings } = await loadFoundationOrg(orgId);
   if (!settings.patronDeti.enabled) throw httpError('Klub zatím žádosti o příspěvek od nadace nepřijímá.', 409);
@@ -8246,6 +8247,7 @@ app.post('/api/admin/broadcasts', asyncRoute(async (request, response) => {
   requireServices();
   const profile = await requireAdmin(request);
   const orgId = await adminOrgId(profile);
+  await assertOrgFullPlan(orgId, 'Hromadné zprávy rodičům jsou');
 
   const title = requiredString(request.body.title, 'title');
   const body = requiredString(request.body.body, 'body');
@@ -13335,6 +13337,7 @@ app.patch('/api/admin/modules', asyncRoute(async (request, response) => {
   const orgId = await adminOrgId(profile);
   const patch = moduleFeatureFlags(parseOrgModulesInput(request.body?.modules));
   if (Object.keys(patch).length === 0) throw httpError('Chybí modul ke změně.', 400);
+  await assertOrgFullPlan(orgId, 'Moduly jsou');
 
   const { data: org, error: orgError } = await supabase
     .from('organizations')
@@ -14500,41 +14503,159 @@ app.get('/api/game/leaderboard', asyncRoute(async (request, response) => {
 // ============================================================================
 // Multi-tenant SaaS (Phase 5): organization registration + subscription billing
 // ============================================================================
-// Pricing: 2 490 Kč/month per organization, first 30 days free (Stripe trial).
+// Ceník (od 22. 12. 2026): klub začíná ve verzi zdarma, bez karty. Plnou verzi
+// si zapne v adminu (Nastavení → Předplatné) a platí podle počtu aktivních dětí.
 // The VYS org is the platform owner: stripe_customer_id = NULL,
 // subscription_status = 'exempt' — exempt from every check in this section.
-
-const ORG_MONTHLY_PRICE_CZK = 2490;
-const ORG_TRIAL_DAYS = 30;
+//
+// Tohle je zdroj pravdy pro účtování. Stejná čísla ukazuje prodejní web
+// (aplikacevys.cz `src/lib/org-plans.ts`) — měnit obě místa najednou.
+const ORG_TRIAL_DAYS = 30; // první měsíc plné verze zdarma, jednou za klub
 const ORG_SELF_REGISTRATION_ENABLED = true;
-
-// Subscription packages an organization can pick at registration. Longer plans
-// are billed as a single recurring Stripe price (e.g. every 6 months) at a
-// discount vs. paying month-by-month. Prices are the TOTAL charged per period.
-const ORG_PLANS = {
-  monthly: {
-    label: 'Měsíční',
-    priceCzk: 2490,
-    recurring: { interval: 'month', interval_count: 1 },
-    productName: 'Team VYS platforma — měsíční předplatné',
-    periodNote: '2 490 Kč měsíčně',
-  },
-  halfyear: {
-    label: 'Půlroční',
-    priceCzk: 12450, // 5× 2 490 — jeden měsíc zdarma (plná cena 14 940)
-    recurring: { interval: 'month', interval_count: 6 },
-    productName: 'Team VYS platforma — půlroční předplatné',
-    periodNote: '12 450 Kč / 6 měsíců (1 měsíc zdarma)',
-  },
-  yearly: {
-    label: 'Roční',
-    priceCzk: 24900, // 10× 2 490 — dva měsíce zdarma (plná cena 29 880)
-    recurring: { interval: 'year', interval_count: 1 },
-    productName: 'Team VYS platforma — roční předplatné',
-    periodNote: '24 900 Kč / rok (2 měsíce zdarma)',
-  },
+const ORG_FREE_CHILD_LIMIT = 20;
+const ORG_YEARLY_MONTHS_CHARGED = 10; // roční platba = 10 měsíců, dva jsou zdarma
+const ORG_PAYMENT_GRACE_DAYS = 14; // po neúspěšné platbě běží plná verze ještě 14 dní
+const ORG_ACTIVE_CHILD_DAYS = 180; // zrcadlí SQL funkci teamvys_org_child_usage
+const ORG_PLAN_TIERS = {
+  full_100: { label: 'Do 100 dětí', childLimit: 100, monthlyCzk: 990 },
+  full_300: { label: 'Do 300 dětí', childLimit: 300, monthlyCzk: 2490 },
+  full_600: { label: 'Do 600 dětí', childLimit: 600, monthlyCzk: 3490 },
 };
-const ORG_DEFAULT_PLAN = 'monthly';
+const ORG_PLAN_COLUMNS = 'id,name,contact_email,org_type,subscription_status,feature_flags,plan,plan_interval,plan_child_limit,stripe_customer_id,stripe_subscription_id,trial_ends_at,subscription_ends_at,plan_cancel_at,plan_payment_failed_at,plan_limit_notified_at';
+
+// Moduly, které verze zdarma nemá. Při přechodu na zdarma se vypnou (data
+// zůstávají) a zapamatují, po návratu na plnou verzi se vrátí.
+const FREE_PLAN_MODULES = { coordinators: false, nfc: false, childProfile: 'simple', camps: false, workshops: false, chat: false, freeLesson: false };
+
+function orgPlanPriceCzk(planKey, interval) {
+  const tier = ORG_PLAN_TIERS[planKey];
+  if (!tier) return null;
+  return interval === 'year' ? tier.monthlyCzk * ORG_YEARLY_MONTHS_CHARGED : tier.monthlyCzk;
+}
+
+function orgPlanIsFull(org) {
+  if (!org) return false;
+  if (org.subscription_status === 'exempt') return true;
+  return Boolean(org.plan) && org.plan !== 'free';
+}
+
+// Kolik aktivních dětí klub smí mít. null = bez limitu (Team VYS, dohoda).
+function orgChildLimit(org) {
+  if (!org || org.subscription_status === 'exempt') return null;
+  if (org.plan === 'full_custom') {
+    const agreed = Number(org.plan_child_limit);
+    return Number.isFinite(agreed) && agreed > 0 ? Math.round(agreed) : null;
+  }
+  return ORG_PLAN_TIERS[org.plan]?.childLimit ?? ORG_FREE_CHILD_LIMIT;
+}
+
+async function orgPlanRow(orgId) {
+  const { data, error } = await supabase.from('organizations').select(ORG_PLAN_COLUMNS).eq('id', orgId).maybeSingle();
+  if (error) throw error;
+  return data || null;
+}
+
+// Aktivní dítě = dítě se zaplaceným nákupem v klubu za posledních 180 dní.
+async function orgChildUsage(orgId, participantId = null) {
+  const { data, error } = await supabase.rpc('teamvys_org_child_usage', { p_org: orgId, p_participant: participantId });
+  if (error) throw error;
+  const row = Array.isArray(data) ? data[0] : data;
+  return { activeChildren: Number(row?.active_children) || 0, participantActive: row?.participant_active === true };
+}
+
+function modulesFromFeatureFlags(flags) {
+  const source = flags && typeof flags === 'object' ? flags : {};
+  return {
+    coordinators: source.module_coordinators === true,
+    nfc: source.module_nfc === true,
+    childProfile: source.shared_game === true ? 'game' : source.shared_mascots === true ? 'rewards' : 'simple',
+    camps: source.trainer_camps === true,
+    workshops: source.trainer_workshop_registration === true,
+    chat: source.module_chat === true,
+    freeLesson: source.module_free_lesson === true,
+  };
+}
+
+// feature_flags po změně balíčku. Klíč plan_full čte admin (schová sekce plné verze).
+function featureFlagsForPlan(currentFlags, full) {
+  const flags = { ...(currentFlags && typeof currentFlags === 'object' ? currentFlags : {}) };
+  if (full) {
+    if (flags.plan_full === true) return flags; // klub už plnou verzi má, jeho volby zůstávají
+    const saved = flags.plan_saved_modules && typeof flags.plan_saved_modules === 'object' ? parseOrgModulesInput(flags.plan_saved_modules) : {};
+    Object.assign(flags, moduleFeatureFlags({ ...DEFAULT_NEW_CLUB_MODULES, ...saved }));
+    delete flags.plan_saved_modules;
+    flags.plan_full = true;
+    return flags;
+  }
+  if (flags.plan_full === true) flags.plan_saved_modules = modulesFromFeatureFlags(flags);
+  Object.assign(flags, moduleFeatureFlags(FREE_PLAN_MODULES));
+  flags.plan_full = false;
+  return flags;
+}
+
+async function setOrgPlan(org, { plan, interval = null, status = null, extra = {} }) {
+  const full = plan !== 'free';
+  const update = {
+    plan,
+    plan_interval: full ? interval : null,
+    feature_flags: featureFlagsForPlan(org.feature_flags, full),
+    ...extra,
+  };
+  if (status) update.subscription_status = status;
+  const { error } = await supabase.from('organizations').update(update).eq('id', org.id).neq('subscription_status', 'exempt');
+  if (error) throw error;
+  orgStatusCache.delete(org.id);
+  return { ...org, ...update };
+}
+
+// Funkce plné verze (hromadné zprávy, výplaty trenérům, moduly) ve verzi zdarma nejdou.
+async function assertOrgFullPlan(orgId, what) {
+  if (!orgId || orgId === VYS_ORG_ID) return;
+  const org = await orgPlanRow(orgId);
+  if (orgPlanIsFull(org)) return;
+  throw httpError(`${what} v plné verzi. Zapnete ji v Nastavení, část Předplatné.`, 403);
+}
+
+// Plný klub nepřijme platbu za další dítě. Dítě, které už aktivní je, platí dál.
+async function assertOrgHasRoomForChild(orgId, participantId) {
+  if (!orgId || orgId === VYS_ORG_ID) return;
+  const org = await orgPlanRow(orgId);
+  const limit = orgChildLimit(org);
+  if (limit === null) return;
+  const usage = await orgChildUsage(orgId, participantId);
+  if (usage.participantActive || usage.activeChildren < limit) return;
+  await notifyOrgChildLimitReached(org, limit).catch((notifyError) => console.error(`Child limit notice failed for org ${orgId}:`, notifyError?.message || notifyError));
+  throw httpError(`Klub ${org.name} má teď plno a platbu za další dítě přijmout nemůže. Dejte prosím vědět správci klubu.`, 409);
+}
+
+// Správci klubu nejvýš jednou denně: rodič nemohl zaplatit, protože je klub na limitu.
+async function notifyOrgChildLimitReached(org, limit) {
+  const last = org.plan_limit_notified_at ? new Date(org.plan_limit_notified_at).getTime() : 0;
+  if (Date.now() - last < MS_PER_DAY) return;
+  const { error } = await supabase.from('organizations').update({ plan_limit_notified_at: new Date().toISOString() }).eq('id', org.id);
+  if (error) throw error;
+  const emailer = paymentEmailer();
+  if (!emailer || !org.contact_email) return;
+  const full = orgPlanIsFull(org);
+  await emailer.sendMail({
+    from: smtpFrom,
+    to: org.contact_email,
+    subject: `${org.name}: rodič nemohl zaplatit, klub je na limitu dětí`,
+    text: [
+      'Dobrý den,',
+      '',
+      `rodič chtěl právě zaplatit za další dítě, ale klub ${org.name} už má ${limit} aktivních dětí. To je limit ${full ? 'vašeho balíčku' : 'verze zdarma'}, takže platba neprošla.`,
+      '',
+      full
+        ? 'Větší balíček vyberete v administraci: Nastavení, část Předplatné. Změna platí hned a rodič může zaplatit znovu.'
+        : `Plnou verzi zapnete v administraci: Nastavení, část Předplatné. Zabere to pár minut${org.trial_ends_at ? '' : ', první měsíc je zdarma'} a rodič pak může zaplatit znovu.`,
+      '',
+      `${WEB_APP_URL}/admin`,
+      '',
+      'Team VYS s.r.o.',
+    ].join('\n'),
+  });
+}
 
 
 // Organization existence verification — the IČO must exist in the Czech
@@ -14582,7 +14703,7 @@ async function orgByStripeCustomerId(customerId) {
   if (!customerId) return null;
   const { data, error } = await supabase
     .from('organizations')
-    .select('id,name,contact_email,subscription_status')
+    .select('id,name,contact_email,subscription_status,plan')
     .eq('stripe_customer_id', customerId)
     .neq('subscription_status', 'exempt')
     .maybeSingle();
@@ -14669,47 +14790,10 @@ function externalOrgFeatureFlags(modules) {
   };
 }
 
-async function provisionOrganizationFromCheckout(session) {
-  const metadata = session.metadata || {};
-  const customerId = typeof session.customer === 'string' ? session.customer : session.customer?.id;
-  if (!customerId) throw new Error('Org checkout session is missing a Stripe customer.');
-
-  // Idempotency: webhook retries must not create duplicate orgs.
-  const existing = await orgByStripeCustomerId(customerId);
-  if (existing) return existing;
-
-  const orgName = requiredString(metadata.org_name, 'org_name');
-  const adminName = requiredString(metadata.admin_name, 'admin_name');
-
-  // Approval gate: new orgs are NOT live after checkout. The super admin must
-  // approve them in /admin/organizace; only then does the 30-day trial start.
-  const provisioned = await provisionOrganization({
-    orgName,
-    contactEmail: requiredString(metadata.contact_email, 'contact_email').toLowerCase(),
-    adminName,
-    adminUserId: optionalString(metadata.admin_user_id),
-    ico: optionalString(metadata.ico),
-    aresName: optionalString(metadata.ares_name),
-    legalVersion: optionalString(metadata.legal_version) || 'unknown',
-    sportType: optionalString(metadata.sport_type),
-    city: optionalString(metadata.city),
-    modules: orgModulesFromMetadata(metadata.org_modules),
-    stripeCustomerId: customerId,
-    status: 'pending_approval',
-    note: `Org registration: ${orgName}`,
-  });
-
-  // No password e-mail to the org admin here — the password already exists and
-  // the approval e-mail is sent only after the super admin approves the org.
-  // The super admin gets a heads-up that a new org is waiting for review.
-  await safelySendOrgPendingApprovalEmail(provisioned, adminName);
-  console.info(`Provisioned organization ${provisioned.id} (${orgName}) for Stripe customer ${customerId} — pending super admin approval.`);
-  return provisioned;
-}
-
-// Založí řádek organizace, souhlasy a povýší účet správce. Používá ho registrace
-// s předplatným (čeká na schválení) i registrace na pozvánku zdarma (hned aktivní).
-async function provisionOrganization({ orgName, contactEmail, adminName, adminUserId, ico, aresName, legalVersion, sportType, city, modules, stripeCustomerId, status, note }) {
+// Založí řádek organizace, souhlasy a povýší účet správce. Běžná registrace
+// zakládá verzi zdarma a čeká na schválení, pozvánka od Team VYS dává plnou
+// verzi bez placení a je hned aktivní.
+async function provisionOrganization({ orgName, contactEmail, adminName, adminUserId, ico, aresName, legalVersion, sportType, city, modules, stripeCustomerId, status, plan = 'free', note }) {
   const consentAt = new Date().toISOString();
 
   const { data: org, error: orgError } = await supabase
@@ -14724,12 +14808,16 @@ async function provisionOrganization({ orgName, contactEmail, adminName, adminUs
       ares_name: aresName || null,
       stripe_customer_id: stripeCustomerId || null,
       subscription_status: status,
+      plan,
       trial_ends_at: null,
       terms_accepted_at: consentAt,
       terms_version: legalVersion,
       dpa_accepted_at: consentAt,
       dpa_version: legalVersion,
-      feature_flags: externalOrgFeatureFlags(modules),
+      // Plná verze: platí moduly, které si klub vybral. Zdarma: moduly plné verze vypnuté.
+      feature_flags: plan !== 'free'
+        ? { ...externalOrgFeatureFlags(modules), plan_full: true }
+        : featureFlagsForPlan(externalOrgFeatureFlags(modules), false),
     })
     .select('id,name,contact_email')
     .single();
@@ -14796,6 +14884,8 @@ async function handleOrgInvoicePaid(invoice) {
   const org = await orgByStripeCustomerId(customerId);
   if (!org) return; // not an org-subscription invoice
   if (org.subscription_status === 'pending_approval') return; // approval gate: Stripe events must not activate a pending org
+  // Nulová faktura na začátku měsíce zdarma nic nemění; klub bez placeného balíčku taky ne.
+  if (!(Number(invoice.amount_paid) > 0) || !ORG_PLAN_TIERS[org.plan]) return;
 
   const periodEnd = invoice.lines?.data?.[0]?.period?.end;
   const { error } = await supabase
@@ -14803,6 +14893,7 @@ async function handleOrgInvoicePaid(invoice) {
     .update({
       subscription_status: 'active',
       subscription_ends_at: periodEnd ? new Date(periodEnd * 1000).toISOString() : null,
+      plan_payment_failed_at: null,
     })
     .eq('id', org.id)
     .neq('subscription_status', 'exempt');
@@ -14820,27 +14911,119 @@ async function handleOrgInvoicePaid(invoice) {
   }
 }
 
+function stripeSubscriptionPeriodEnd(subscription) {
+  // Novější verze Stripe API drží konec období u položky předplatného.
+  return subscription.current_period_end || subscription.items?.data?.[0]?.current_period_end || null;
+}
+
+// Stripe hlásí změnu předplatného klubu → balíček a stav v databázi.
 async function syncOrgSubscriptionStatus(subscription, isDeleted) {
+  if (subscription.metadata?.org_plan_checkout !== 'true') return;
   const customerId = typeof subscription.customer === 'string' ? subscription.customer : subscription.customer?.id;
-  const org = await orgByStripeCustomerId(customerId);
-  if (!org) return;
+  const orgId = optionalString(subscription.metadata?.org_id);
+  const org = orgId ? await orgPlanRow(orgId) : null;
+  if (!org || org.subscription_status === 'exempt' || org.subscription_status === 'pending_approval') return;
 
-  const mapped = isDeleted ? 'canceled' : mapStripeSubscriptionStatus(subscription.status);
-  if (!mapped) return;
-  // Approval gate: Stripe 'trialing'/'active' must not un-pend an org that the
-  // super admin has not approved yet. Cancellations still pass through.
-  if (org.subscription_status === 'pending_approval' && mapped !== 'canceled') return;
+  const stripeStatus = isDeleted ? 'canceled' : subscription.status;
+  if (['canceled', 'unpaid', 'incomplete_expired'].includes(stripeStatus)) {
+    // Konec staršího předplatného nesmí shodit to, které klub platí teď.
+    if (org.stripe_subscription_id && org.stripe_subscription_id !== subscription.id) return;
+    await downgradeOrgToFree(org);
+    return;
+  }
+  if (!['trialing', 'active', 'past_due'].includes(stripeStatus)) return; // incomplete, paused: počkáme
 
-  const update = { subscription_status: mapped };
-  if (subscription.trial_end) update.trial_ends_at = new Date(subscription.trial_end * 1000).toISOString();
-  if (subscription.current_period_end) update.subscription_ends_at = new Date(subscription.current_period_end * 1000).toISOString();
+  const planKey = optionalString(subscription.metadata?.plan);
+  if (!ORG_PLAN_TIERS[planKey]) return;
+  const periodEnd = stripeSubscriptionPeriodEnd(subscription);
+  const cancelAt = subscription.cancel_at || (subscription.cancel_at_period_end ? periodEnd : null);
+  const extra = {
+    stripe_customer_id: customerId || org.stripe_customer_id,
+    stripe_subscription_id: subscription.id,
+    plan_cancel_at: cancelAt ? new Date(cancelAt * 1000).toISOString() : null,
+    // Neúspěšná platba klub nezamyká: plná verze běží dál a po 14 dnech spadne na verzi zdarma.
+    plan_payment_failed_at: stripeStatus === 'past_due' ? (org.plan_payment_failed_at || new Date().toISOString()) : null,
+  };
+  if (periodEnd) extra.subscription_ends_at = new Date(periodEnd * 1000).toISOString();
+  if (subscription.trial_end) extra.trial_ends_at = new Date(subscription.trial_end * 1000).toISOString();
 
-  const { error } = await supabase
+  await setOrgPlan(org, {
+    plan: planKey,
+    interval: subscription.metadata?.interval === 'year' ? 'year' : 'month',
+    status: stripeStatus === 'trialing' ? 'trialing' : 'active',
+    extra,
+  });
+}
+
+// Dokončený přechod na plnou verzi (Stripe Checkout). Volá ho webhook i admin
+// po návratu z platby, takže funguje, i když webhook nedorazí. Idempotentní.
+async function applyOrgPlanCheckoutSession(session) {
+  if (session.metadata?.org_plan_checkout !== 'true') return null;
+  const subscriptionId = typeof session.subscription === 'string' ? session.subscription : session.subscription?.id;
+  if (!subscriptionId) return null;
+  const subscription = await stripe.subscriptions.retrieve(subscriptionId);
+  await syncOrgSubscriptionStatus(subscription, false);
+  return optionalString(session.metadata?.org_id);
+}
+
+// Plná verze skončila (zrušení, nezaplaceno) → klub běží dál ve verzi zdarma.
+async function downgradeOrgToFree(org) {
+  if (org.plan === 'free') return org;
+  const next = await setOrgPlan(org, {
+    plan: 'free',
+    status: 'active',
+    extra: { stripe_subscription_id: null, plan_cancel_at: null, plan_payment_failed_at: null, subscription_ends_at: null },
+  });
+  console.info(`Organization ${org.id} (${org.name}) moved to the free plan.`);
+  try {
+    const emailer = paymentEmailer();
+    if (emailer && org.contact_email) {
+      await emailer.sendMail({
+        from: smtpFrom,
+        to: org.contact_email,
+        subject: `${org.name}: plná verze skončila, pokračujete ve verzi zdarma`,
+        text: [
+          'Dobrý den,',
+          '',
+          `plná verze klubu ${org.name} skončila. Klub běží dál ve verzi zdarma: do ${ORG_FREE_CHILD_LIMIT} aktivních dětí a bez modulů plné verze.`,
+          'O žádná data jste nepřišli. Moduly se jen schovaly a po návratu na plnou verzi budou zpátky tak, jak jste je nechali.',
+          '',
+          'Plnou verzi zapnete kdykoli znovu v administraci: Nastavení, část Předplatné.',
+          `${WEB_APP_URL}/admin`,
+          '',
+          'Team VYS s.r.o.',
+        ].join('\n'),
+      });
+    }
+  } catch (emailError) {
+    console.error(`Free plan notice failed for org ${org.id}:`, emailError?.message || emailError);
+  }
+  return next;
+}
+
+// Denně: klub, kterému platba neprošla ani po 14 dnech, přejde na verzi zdarma.
+async function enforceOrgPlanPayments() {
+  const cutoff = new Date(Date.now() - ORG_PAYMENT_GRACE_DAYS * MS_PER_DAY).toISOString();
+  const { data: orgs, error } = await supabase
     .from('organizations')
-    .update(update)
-    .eq('id', org.id)
-    .neq('subscription_status', 'exempt');
+    .select(ORG_PLAN_COLUMNS)
+    .neq('subscription_status', 'exempt')
+    .neq('plan', 'free')
+    .lt('plan_payment_failed_at', cutoff);
   if (error) throw error;
+  let moved = 0;
+  for (const org of orgs || []) {
+    if (stripe && org.stripe_subscription_id) {
+      try {
+        await stripe.subscriptions.cancel(org.stripe_subscription_id);
+      } catch (cancelError) {
+        console.warn(`Stripe subscription cancel failed for org ${org.id}: ${cancelError.message}`);
+      }
+    }
+    await downgradeOrgToFree(org);
+    moved += 1;
+  }
+  return moved;
 }
 
 async function sendOrgOnboardingEmail(org, adminName, trialEndsAt, { free = false } = {}) {
@@ -14852,7 +15035,10 @@ async function sendOrgOnboardingEmail(org, adminName, trialEndsAt, { free = fals
 
   const billingLines = free
     ? ['Systém máte od nás zdarma. Kartu jsme po vás nechtěli a nic se vám nestrhává.']
-    : [`Zkušební období zdarma běží do ${new Date(trialEndsAt).toLocaleDateString('cs-CZ')}. Potom se začne účtovat předplatné, které jste si vybrali.`];
+    : [
+      `Začínáte ve verzi zdarma: do ${ORG_FREE_CHILD_LIMIT} aktivních dětí, bez karty a bez časového omezení.`,
+      'Až budete chtít víc dětí nebo další funkce, plnou verzi zapnete v administraci v Nastavení. První měsíc plné verze je zdarma.',
+    ];
   const lines = [
     `Dobrý den, ${adminName},`,
     '',
@@ -14892,11 +15078,17 @@ async function sendOrgTrialEndingEmail(subscription) {
   if (!emailer || !org.contact_email) return;
 
   const trialEnd = subscription.trial_end ? new Date(subscription.trial_end * 1000).toLocaleDateString('cs-CZ') : 'brzy';
+  const planKey = optionalString(subscription.metadata?.plan);
+  const interval = subscription.metadata?.interval === 'year' ? 'year' : 'month';
+  const price = orgPlanPriceCzk(planKey, interval);
+  const priceLine = price
+    ? `Potom se začne účtovat plná verze: ${price.toLocaleString('cs-CZ')} Kč ${interval === 'year' ? 'ročně' : 'měsíčně'}.`
+    : 'Potom se začne účtovat plná verze.';
   await emailer.sendMail({
     from: smtpFrom,
     to: org.contact_email,
-    subject: `Team VYS — zkušební období organizace ${org.name} brzy končí`,
-    text: `Dobrý den,\n\nzkušební období organizace ${org.name} končí ${trialEnd}. Poté bude automaticky účtováno ${ORG_MONTHLY_PRICE_CZK} Kč měsíčně.\n\nDěkujeme, Team VYS s.r.o.`,
+    subject: `${org.name}: měsíc plné verze zdarma brzy končí`,
+    text: `Dobrý den,\n\nměsíc plné verze zdarma pro klub ${org.name} končí ${trialEnd}. ${priceLine}\n\nKdybyste pokračovat nechtěli, zrušíte ji v administraci v Nastavení, část Předplatné. Klub pak poběží dál ve verzi zdarma.\n\nDěkujeme, Team VYS s.r.o.`,
   });
 }
 
@@ -14970,29 +15162,12 @@ async function sendOrgRejectionEmail(org) {
       '',
       `registrace organizace ${org.name} na platformě Team VYS bohužel nebyla schválena.`,
       '',
-      'Případné platby spojené s registrací nebudou účtovány — předplatné bylo zrušeno.',
+      'Registrace byla zdarma, nic jste neplatili a nic se vám účtovat nebude.',
       'Pokud si myslíte, že jde o omyl, odpovězte prosím na tento e-mail.',
       '',
       'Děkujeme, Team VYS s.r.o.',
     ].join('\n'),
   });
-}
-
-// Align the Stripe trial clock with the approval date so the customer always
-// gets the promised 30 free days, even if approval takes a few days.
-async function alignStripeTrialEnd(org, trialEndsAt) {
-  if (!stripe || !org.stripe_customer_id) return;
-  try {
-    const subscriptions = await stripe.subscriptions.list({ customer: org.stripe_customer_id, status: 'trialing', limit: 1 });
-    const subscription = subscriptions.data[0];
-    if (!subscription) return;
-    await stripe.subscriptions.update(subscription.id, {
-      trial_end: Math.floor(new Date(trialEndsAt).getTime() / 1000),
-      proration_behavior: 'none',
-    });
-  } catch (error) {
-    console.warn(`Stripe trial alignment failed for org ${org.id}: ${error.message}`);
-  }
 }
 
 async function cancelStripeSubscriptionsForOrg(org) {
@@ -15093,7 +15268,6 @@ app.post('/api/orgs/register', asyncRoute(async (request, response) => {
   if (!ORG_SELF_REGISTRATION_ENABLED) throw httpError('Registrace nové organizace je momentálně vypnutá.', 403);
   assertOrgRegisterRateLimit(request);
   const invite = optionalString(request.body.inviteCode) ? await orgInviteByCode(request.body.inviteCode) : null;
-  if (!invite) requireStripe();
 
   const orgName = requiredString(request.body.orgName, 'orgName');
   const contactEmail = requiredString(request.body.contactEmail, 'contactEmail').toLowerCase();
@@ -15102,15 +15276,9 @@ app.post('/api/orgs/register', asyncRoute(async (request, response) => {
   const password = requiredString(request.body.password, 'password');
   const sportType = optionalString(request.body.sportType);
   const city = optionalString(request.body.city);
-  const successUrl = invite ? '' : requiredString(request.body.successUrl, 'successUrl');
-  const cancelUrl = invite ? '' : requiredString(request.body.cancelUrl, 'cancelUrl');
   const legalVersion = requiredString(request.body.legalVersion, 'legalVersion');
   if (request.body.acceptedTerms !== true) throw httpError('Musíte souhlasit s obchodními podmínkami a zpracováním osobních údajů.', 400);
   if (request.body.acceptedDpa !== true) throw httpError('Musíte souhlasit se zpracovatelskou smlouvou.', 400);
-
-  const planKey = optionalString(request.body.plan) || ORG_DEFAULT_PLAN;
-  const plan = ORG_PLANS[planKey];
-  if (!plan) throw httpError('Neplatný balíček předplatného.', 400);
 
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(contactEmail)) throw httpError('Neplatný kontaktní e-mail.', 400);
   if (password.length < 8) throw httpError('Heslo musí mít alespoň 8 znaků.', 400);
@@ -15178,6 +15346,7 @@ app.post('/api/orgs/register', asyncRoute(async (request, response) => {
         modules: { ...DEFAULT_NEW_CLUB_MODULES, ...parseOrgModulesInput(request.body.modules) },
         stripeCustomerId: null,
         status: 'active',
+        plan: 'full_custom',
         note: `Pozvánka zdarma: ${orgName}`,
       });
     } catch (provisionError) {
@@ -15196,73 +15365,278 @@ app.post('/api/orgs/register', asyncRoute(async (request, response) => {
     return;
   }
 
-  const orgMetadata = {
-    org_registration: 'true',
-    org_name: orgName,
-    sport_type: sportType || '',
-    city: city || '',
-    contact_email: contactEmail,
-    admin_name: adminName,
-    admin_user_id: adminUserId || '',
-    ico: ico || '',
-    ares_name: aresName || '',
-    plan: planKey,
-    legal_version: legalVersion,
-    // Volby modulů z registrace (koordinátoři, profil dítěte, NFC, tábory,
-    // workshopy). Bez odpovědi minimum. Do 500 znaků se JSON vejde s rezervou.
-    org_modules: JSON.stringify({ ...DEFAULT_NEW_CLUB_MODULES, ...parseOrgModulesInput(request.body.modules) }),
-  };
+  // Verze zdarma: žádná karta. Klub čeká na schválení správcem platformy,
+  // moduly plné verze si vybere, až ji zapne.
+  const org = await provisionOrganization({
+    orgName,
+    contactEmail,
+    adminName,
+    adminUserId,
+    ico,
+    aresName,
+    legalVersion,
+    sportType,
+    city,
+    modules: DEFAULT_NEW_CLUB_MODULES,
+    stripeCustomerId: null,
+    status: 'pending_approval',
+    plan: 'free',
+    note: `Org registration: ${orgName}`,
+  });
+  await safelySendOrgPendingApprovalEmail(org, adminName);
+  console.info(`Organization ${org.id} (${orgName}) registered on the free plan — pending super admin approval.`);
+  response.json({ pending: true, orgId: org.id, orgName: org.name, contactEmail: org.contact_email });
+}));
 
-  const session = await stripe.checkout.sessions.create({
+// --- Předplatné klubu: verze zdarma / plná verze ------------------------------
+// Admin → Nastavení → Předplatné. Klub začíná zdarma, plnou verzi si zapne přes
+// Stripe Checkout (první měsíc zdarma, jednou za klub), balíček mění a ruší sám.
+async function requireOrgAdminWithPlan(request) {
+  const profile = await requireAdmin(request);
+  const orgId = await adminOrgId(profile);
+  if (orgId === VYS_ORG_ID) throw httpError('Team VYS je vlastník platformy a předplatné neplatí.', 400);
+  const org = await orgPlanRow(orgId);
+  if (!org) throw httpError('Organizace nebyla nalezena.', 404);
+  return { profile, org };
+}
+
+async function orgPlanStatus(org) {
+  const usage = await orgChildUsage(org.id);
+  const tier = ORG_PLAN_TIERS[org.plan] || null;
+  const interval = org.plan_interval === 'year' ? 'year' : 'month';
+  const paymentFailedAt = tier ? org.plan_payment_failed_at || null : null;
+  return {
+    plan: org.plan || 'free',
+    full: orgPlanIsFull(org),
+    agreed: org.plan === 'full_custom', // plná verze po dohodě s Team VYS, neplatí se
+    label: tier ? tier.label : null,
+    interval: tier ? interval : null,
+    priceCzk: tier ? orgPlanPriceCzk(org.plan, interval) : 0,
+    childLimit: orgChildLimit(org),
+    activeChildren: usage.activeChildren,
+    activeChildDays: ORG_ACTIVE_CHILD_DAYS,
+    freeChildLimit: ORG_FREE_CHILD_LIMIT,
+    trialDays: ORG_TRIAL_DAYS,
+    trialAvailable: !org.trial_ends_at,
+    trialEndsAt: tier && org.subscription_status === 'trialing' ? org.trial_ends_at : null,
+    renewsAt: tier ? org.subscription_ends_at || null : null,
+    cancelAt: tier ? org.plan_cancel_at || null : null,
+    paymentFailedAt,
+    paymentDeadline: paymentFailedAt ? new Date(new Date(paymentFailedAt).getTime() + ORG_PAYMENT_GRACE_DAYS * MS_PER_DAY).toISOString() : null,
+    yearlyMonthsCharged: ORG_YEARLY_MONTHS_CHARGED,
+    // Admin si podle nich hned přepočítá menu (sekce plné verze, moduly).
+    featureFlags: org.feature_flags && typeof org.feature_flags === 'object' ? org.feature_flags : {},
+    subscriptionStatus: org.subscription_status,
+    tiers: Object.entries(ORG_PLAN_TIERS).map(([key, value]) => ({
+      key,
+      label: value.label,
+      childLimit: value.childLimit,
+      monthlyCzk: value.monthlyCzk,
+      yearlyCzk: orgPlanPriceCzk(key, 'year'),
+    })),
+  };
+}
+
+function parseOrgPlanChoice(body) {
+  const plan = requiredString(body?.plan, 'plan');
+  const tier = ORG_PLAN_TIERS[plan];
+  if (!tier) throw httpError('Neznámý balíček.', 400);
+  return { plan, tier, interval: body?.interval === 'year' ? 'year' : 'month' };
+}
+
+async function assertChildrenFitTier(org, tier) {
+  const usage = await orgChildUsage(org.id);
+  if (usage.activeChildren > tier.childLimit) {
+    throw httpError(`Klub má ${usage.activeChildren} aktivních dětí a tenhle balíček je do ${tier.childLimit}. Vyberte prosím větší.`, 409);
+  }
+}
+
+// Kam se správce vrátí ze Stripu. Adresu si nenecháme podstrčit: jen náš web nebo místní vývoj.
+function orgPlanReturnBase(request) {
+  const origin = optionalString(request.body?.origin) || '';
+  if (/^https:\/\/(www\.)?aplikacevys\.cz$/.test(origin) || /^http:\/\/localhost:\d+$/.test(origin)) return origin;
+  return WEB_APP_URL;
+}
+
+async function orgPlanStripeCall(orgId, action) {
+  try {
+    return await action();
+  } catch (stripeError) {
+    if (stripeError?.statusCode && !stripeError.type) throw stripeError; // naše vlastní hláška
+    console.error(`Org plan Stripe call failed for org ${orgId}:`, stripeError?.message || stripeError);
+    throw httpError('Stripe teď změnu nepřijal. Zkuste to prosím za chvíli znovu, nebo nám napište.', 502);
+  }
+}
+
+app.get('/api/orgs/plan', asyncRoute(async (request, response) => {
+  requireServices();
+  const { org } = await requireOrgAdminWithPlan(request);
+  response.json(await orgPlanStatus(org));
+}));
+
+app.post('/api/orgs/plan/checkout', asyncRoute(async (request, response) => {
+  requireServices();
+  requireStripe();
+  const { org } = await requireOrgAdminWithPlan(request);
+  if (org.plan === 'full_custom') throw httpError('Plnou verzi máte od nás po dohodě, nic platit nemusíte.', 409);
+  if (ORG_PLAN_TIERS[org.plan] && org.stripe_subscription_id) throw httpError('Plnou verzi už máte. Balíček změníte tlačítkem „Změnit balíček“.', 409);
+  const { plan, tier, interval } = parseOrgPlanChoice(request.body);
+  await assertChildrenFitTier(org, tier);
+
+  const base = orgPlanReturnBase(request);
+  const metadata = { org_plan_checkout: 'true', org_id: org.id, plan, interval };
+  const trial = !org.trial_ends_at; // měsíc zdarma jen jednou za klub
+  const session = await orgPlanStripeCall(org.id, () => stripe.checkout.sessions.create({
     mode: 'subscription',
     locale: 'cs',
-    success_url: successUrl,
-    cancel_url: cancelUrl,
-    customer_email: contactEmail,
+    success_url: `${base}/admin?predplatne={CHECKOUT_SESSION_ID}`,
+    cancel_url: `${base}/admin?predplatne=zpet`,
+    ...(org.stripe_customer_id ? { customer: org.stripe_customer_id } : { customer_email: org.contact_email }),
     line_items: [
       {
         quantity: 1,
         price_data: {
           currency: 'czk',
-          unit_amount: plan.priceCzk * 100,
-          recurring: plan.recurring,
+          unit_amount: orgPlanPriceCzk(plan, interval) * 100,
+          recurring: { interval },
           product_data: {
-            name: plan.productName,
-            description: `Organizace ${orgName} · první měsíc zdarma · ${plan.periodNote}`,
+            name: 'VYS — plná verze',
+            description: `${org.name} · ${tier.label.toLowerCase()}${trial ? ' · první měsíc zdarma' : ''}`,
           },
         },
       },
     ],
-    subscription_data: {
-      trial_period_days: ORG_TRIAL_DAYS,
-      metadata: orgMetadata,
-    },
-    metadata: orgMetadata,
-  });
-
+    subscription_data: { ...(trial ? { trial_period_days: ORG_TRIAL_DAYS } : {}), metadata },
+    metadata,
+  }));
   response.json({ id: session.id, url: session.url });
 }));
 
-// Public endpoint: finalize an org registration straight from the success
-// page. The session is re-fetched from Stripe server-side, so the client
-// cannot forge anything — this makes registration work even when the Stripe
-// webhook is missing or delayed. Idempotent via orgByStripeCustomerId.
-app.post('/api/orgs/finalize', asyncRoute(async (request, response) => {
+// Návrat ze Stripu: stav si ověříme u Stripu sami, na webhook nečekáme.
+app.post('/api/orgs/plan/confirm', asyncRoute(async (request, response) => {
   requireServices();
   requireStripe();
-  if (!ORG_SELF_REGISTRATION_ENABLED) throw httpError('Registrace nové organizace je momentálně vypnutá.', 403);
-
+  const { org } = await requireOrgAdminWithPlan(request);
   const sessionId = requiredString(request.body.sessionId, 'sessionId');
-  if (!/^cs_(test|live)_[A-Za-z0-9]+$/.test(sessionId)) throw httpError('Neplatné ID platební session.', 400);
+  if (!/^cs_(test|live)_[A-Za-z0-9]+$/.test(sessionId)) throw httpError('Neplatné ID platby.', 400);
 
-  const session = await stripe.checkout.sessions.retrieve(sessionId);
-  if (session.mode !== 'subscription' || session.metadata?.org_registration !== 'true') {
-    throw httpError('Session nepatří k registraci organizace.', 400);
+  await orgPlanStripeCall(org.id, async () => {
+    const session = await stripe.checkout.sessions.retrieve(sessionId);
+    const isCard = session.metadata?.org_plan_card === 'true';
+    if ((!isCard && session.metadata?.org_plan_checkout !== 'true') || session.metadata?.org_id !== org.id) throw httpError('Tahle platba nepatří k vašemu klubu.', 400);
+    if (session.status !== 'complete') throw httpError(isCard ? 'Karta ještě není uložená.' : 'Platba ještě není dokončená.', 409);
+    if (isCard) await applyOrgPlanCard(org, session);
+    else await applyOrgPlanCheckoutSession(session);
+  });
+  response.json(await orgPlanStatus(await orgPlanRow(org.id)));
+}));
+
+// Jiná karta: Stripe ji uloží (nic se nestrhne), po návratu ji nastavíme jako výchozí.
+app.post('/api/orgs/plan/card', asyncRoute(async (request, response) => {
+  requireServices();
+  requireStripe();
+  const { org } = await requireOrgAdminWithPlan(request);
+  if (!ORG_PLAN_TIERS[org.plan] || !org.stripe_subscription_id || !org.stripe_customer_id) throw httpError('Nejdřív zapněte plnou verzi.', 409);
+  const base = orgPlanReturnBase(request);
+  const session = await orgPlanStripeCall(org.id, () => stripe.checkout.sessions.create({
+    mode: 'setup',
+    locale: 'cs',
+    customer: org.stripe_customer_id,
+    payment_method_types: ['card'],
+    success_url: `${base}/admin?predplatne={CHECKOUT_SESSION_ID}`,
+    cancel_url: `${base}/admin?predplatne=zpet`,
+    metadata: { org_plan_card: 'true', org_id: org.id },
+  }));
+  response.json({ id: session.id, url: session.url });
+}));
+
+async function applyOrgPlanCard(org, session) {
+  if (!org.stripe_subscription_id || !org.stripe_customer_id) return;
+  const setupIntentId = typeof session.setup_intent === 'string' ? session.setup_intent : session.setup_intent?.id;
+  if (!setupIntentId) return;
+  const setupIntent = await stripe.setupIntents.retrieve(setupIntentId);
+  const paymentMethod = typeof setupIntent.payment_method === 'string' ? setupIntent.payment_method : setupIntent.payment_method?.id;
+  if (!paymentMethod) return;
+  await stripe.customers.update(org.stripe_customer_id, { invoice_settings: { default_payment_method: paymentMethod } });
+  let subscription = await stripe.subscriptions.update(org.stripe_subscription_id, { default_payment_method: paymentMethod });
+  // Dluh z neprošlé platby zkusíme novou kartou zaplatit hned, ať klub nečeká na další pokus Stripu.
+  const invoiceId = typeof subscription.latest_invoice === 'string' ? subscription.latest_invoice : subscription.latest_invoice?.id;
+  if (subscription.status === 'past_due' && invoiceId) {
+    try {
+      await stripe.invoices.pay(invoiceId, { payment_method: paymentMethod });
+      subscription = await stripe.subscriptions.retrieve(subscription.id);
+    } catch (payError) {
+      console.warn(`Org plan invoice retry failed for org ${org.id}: ${payError.message}`);
+    }
   }
-  if (session.status !== 'complete') throw httpError('Platba ještě není dokončená.', 409);
+  await syncOrgSubscriptionStatus(subscription, false);
+}
 
-  const org = await provisionOrganizationFromCheckout(session);
-  response.json({ ok: true, orgId: org.id, orgName: org.name, contactEmail: org.contact_email });
+// Doklady o platbách předplatného (Stripe je posílá i e-mailem).
+app.get('/api/orgs/plan/invoices', asyncRoute(async (request, response) => {
+  requireServices();
+  const { org } = await requireOrgAdminWithPlan(request);
+  if (!stripe || !org.stripe_customer_id) {
+    response.json({ invoices: [] });
+    return;
+  }
+  const list = await orgPlanStripeCall(org.id, () => stripe.invoices.list({ customer: org.stripe_customer_id, limit: 12 }));
+  response.json({
+    invoices: (list.data || [])
+      .filter((invoice) => Number(invoice.total) > 0 && ['paid', 'open', 'uncollectible'].includes(invoice.status))
+      .map((invoice) => ({
+        id: invoice.id,
+        number: invoice.number || null,
+        createdAt: new Date(invoice.created * 1000).toISOString(),
+        amountCzk: Math.round(Number(invoice.total) / 100),
+        paid: invoice.status === 'paid',
+        url: invoice.hosted_invoice_url || null,
+      })),
+  });
+}));
+
+async function updateOrgPlanSubscription(org, buildUpdate) {
+  requireStripe();
+  if (!ORG_PLAN_TIERS[org.plan] || !org.stripe_subscription_id) throw httpError('Nejdřív zapněte plnou verzi.', 409);
+  await orgPlanStripeCall(org.id, async () => {
+    const subscription = await stripe.subscriptions.retrieve(org.stripe_subscription_id);
+    const updated = await stripe.subscriptions.update(subscription.id, buildUpdate(subscription));
+    await syncOrgSubscriptionStatus(updated, false);
+  });
+  return orgPlanStatus(await orgPlanRow(org.id));
+}
+
+app.post('/api/orgs/plan/change', asyncRoute(async (request, response) => {
+  requireServices();
+  const { org } = await requireOrgAdminWithPlan(request);
+  const { plan, tier, interval } = parseOrgPlanChoice(request.body);
+  if (plan === org.plan && interval === (org.plan_interval === 'year' ? 'year' : 'month')) throw httpError('Tenhle balíček už máte.', 409);
+  await assertChildrenFitTier(org, tier);
+
+  response.json(await updateOrgPlanSubscription(org, (subscription) => {
+    const item = subscription.items?.data?.[0];
+    const product = typeof item?.price?.product === 'string' ? item.price.product : item?.price?.product?.id;
+    if (!item || !product) throw new Error('Subscription has no item to change.');
+    return {
+      items: [{ id: item.id, price_data: { currency: 'czk', product, unit_amount: orgPlanPriceCzk(plan, interval) * 100, recurring: { interval } } }],
+      proration_behavior: 'create_prorations',
+      cancel_at_period_end: false,
+      metadata: { ...(subscription.metadata || {}), org_plan_checkout: 'true', org_id: org.id, plan, interval },
+    };
+  }));
+}));
+
+// Zrušení: plná verze doběhne do konce zaplaceného období, pak klub přejde na verzi zdarma.
+app.post('/api/orgs/plan/cancel', asyncRoute(async (request, response) => {
+  requireServices();
+  const { org } = await requireOrgAdminWithPlan(request);
+  response.json(await updateOrgPlanSubscription(org, () => ({ cancel_at_period_end: true })));
+}));
+
+app.post('/api/orgs/plan/resume', asyncRoute(async (request, response) => {
+  requireServices();
+  const { org } = await requireOrgAdminWithPlan(request);
+  response.json(await updateOrgPlanSubscription(org, () => ({ cancel_at_period_end: false })));
 }));
 
 // --- Stripe Connect for organizations ---------------------------------------
@@ -15527,6 +15901,7 @@ app.get('/api/orgs/payout-stripe', asyncRoute(async (request, response) => {
 app.put('/api/orgs/payout-stripe', asyncRoute(async (request, response) => {
   requireServices();
   const { profile, org } = await requireOrgAdminWithOrg(request);
+  await assertOrgFullPlan(org.id, 'Výplaty trenérům jsou');
   // Bez účtu klubu by nebylo s čím klíč porovnat a šel by vložit klíč odjinud.
   if (!org.stripe_connect_account_id) {
     throw httpError('Nejdřív zapněte platby kartou (Nastavení, část Platby od rodičů). Trenéry pak budete platit ze stejného účtu.', 409);
@@ -16101,22 +16476,19 @@ app.get('/api/stripe/debug-webhooks', asyncRoute(async (request, response) => {
   });
 }));
 
-// Super admin only: approve a pending organization — the 30-day trial starts now.
+// Super admin only: approve a pending organization — klub začne ve verzi zdarma.
 app.post('/api/orgs/:orgId/approve', asyncRoute(async (request, response) => {
   await requireSuperAdminUser(request);
   const orgId = requiredString(request.params.orgId, 'orgId');
   const org = await pendingOrganizationById(orgId);
 
-  const trialEndsAt = new Date(Date.now() + ORG_TRIAL_DAYS * MS_PER_DAY).toISOString();
   const { error: updateError } = await supabase
     .from('organizations')
-    .update({ subscription_status: 'trialing', trial_ends_at: trialEndsAt })
+    .update({ subscription_status: 'active' })
     .eq('id', orgId)
     .eq('subscription_status', 'pending_approval');
   if (updateError) throw updateError;
   orgStatusCache.delete(orgId);
-
-  await alignStripeTrialEnd(org, trialEndsAt);
 
   // The org admin already set a password at registration, so no recovery link
   // is needed — just promote their app_profiles role (in case provisioning's
@@ -16129,13 +16501,13 @@ app.post('/api/orgs/:orgId/approve', asyncRoute(async (request, response) => {
     .maybeSingle();
 
   try {
-    await sendOrgOnboardingEmail(org, adminProfile?.name || 'správce organizace', trialEndsAt);
+    await sendOrgOnboardingEmail(org, adminProfile?.name || 'správce organizace', null);
   } catch (emailError) {
     console.error(`Org approval welcome email failed for ${org.id}:`, emailError);
   }
 
   console.info(`Organization ${org.id} (${org.name}) approved by super admin.`);
-  response.json({ ok: true, orgId, subscriptionStatus: 'trialing', trialEndsAt });
+  response.json({ ok: true, orgId, subscriptionStatus: 'active', plan: 'free' });
 }));
 
 // Super admin only: reject a pending organization — cancels the Stripe
@@ -16810,6 +17182,14 @@ app.get('/api/cron/pass-reminders', asyncRoute(async (request, response) => {
   // účtu, aniž by se ozvalo skutečným rodičům.
   const dryRun = request.query.dryRun === '1' || request.query.dryRun === 'true';
   const result = await runPassReminders({ dryRun, onlyPassId: optionalString(request.query.onlyPass) || null });
+  // Stejný denní běh hlídá i předplatné klubů: nezaplaceno 14 dní → verze zdarma.
+  if (!dryRun && !request.query.onlyPass) {
+    try {
+      result.orgsMovedToFree = await enforceOrgPlanPayments();
+    } catch (planError) {
+      console.error('Org plan payment check failed:', planError?.message || planError);
+    }
+  }
   response.json({ ok: true, dryRun, ...result });
 }));
 

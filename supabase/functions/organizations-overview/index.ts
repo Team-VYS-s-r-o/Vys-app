@@ -4,8 +4,8 @@
 //   • Verifies the CALLING USER's JWT and requires app_profiles.super_admin = true.
 //   • Uses the service role key (auto-injected in the Edge runtime) for
 //     cross-org queries — the key never reaches any client.
-//   • Returns AGGREGATE data only: org metadata, subscription status, next
-//     payment date, coach/participant counts, monthly revenue. Never returns
+//   • Returns AGGREGATE data only: org metadata, plan, subscription status, next
+//     payment date, coach count, active children, monthly revenue. Never returns
 //     names, attendance, or any personal data of other orgs' members.
 //   • POST { action: 'set_status', orgId, subscriptionStatus } lets the super
 //     admin manually activate ('active') or deactivate ('canceled') an org.
@@ -15,8 +15,14 @@
 
 import { corsHeaders, jsonResponse, supabaseRestHeaders, supabaseRestUrl } from '../_shared/http.ts';
 
-// Odhad: měsíční cena. Půlroční a roční balíček vychází na měsíc o něco níž.
-const ORG_MONTHLY_PRICE_CZK = 2490;
+// Ceník plné verze. Zrcadlí ORG_PLAN_TIERS v server/server.js (tam se účtuje).
+const FREE_CHILD_LIMIT = 20;
+const YEARLY_MONTHS_CHARGED = 10;
+const PLAN_TIERS: Record<string, { childLimit: number; monthlyCzk: number }> = {
+  full_100: { childLimit: 100, monthlyCzk: 990 },
+  full_300: { childLimit: 300, monthlyCzk: 2490 },
+  full_600: { childLimit: 600, monthlyCzk: 3490 },
+};
 
 type OrgRow = {
   id: string;
@@ -28,6 +34,10 @@ type OrgRow = {
   ico: string | null;
   ares_name: string | null;
   subscription_status: string;
+  plan: string | null;
+  plan_interval: string | null;
+  plan_child_limit: number | null;
+  plan_payment_failed_at: string | null;
   stripe_customer_id: string | null;
   stripe_connect_account_id: string | null;
   stripe_connect_charges_enabled: boolean | null;
@@ -78,7 +88,7 @@ async function loadOverview() {
   const [orgsResponse, membersResponse] = await Promise.all([
     fetch(
       supabaseRestUrl(
-        'organizations?select=id,name,org_type,sport_type,city,contact_email,ico,ares_name,subscription_status,trial_ends_at,subscription_ends_at,created_at,stripe_customer_id,stripe_connect_account_id,stripe_connect_charges_enabled&order=created_at.asc',
+        'organizations?select=id,name,org_type,sport_type,city,contact_email,ico,ares_name,subscription_status,plan,plan_interval,plan_child_limit,plan_payment_failed_at,trial_ends_at,subscription_ends_at,created_at,stripe_customer_id,stripe_connect_account_id,stripe_connect_charges_enabled&order=created_at.asc',
       ),
       { headers: supabaseRestHeaders() },
     ),
@@ -100,6 +110,31 @@ async function loadOverview() {
     counts.set(member.org_id, entry);
   }
 
+  // Aktivní děti počítá stejná funkce jako server při hlídání limitu.
+  const activeChildren = new Map<string, number>();
+  await Promise.all(orgs.map(async (org) => {
+    const response = await fetch(supabaseRestUrl('rpc/teamvys_org_child_usage'), {
+      method: 'POST',
+      headers: { ...supabaseRestHeaders(), 'Content-Type': 'application/json' },
+      body: JSON.stringify({ p_org: org.id }),
+    });
+    const rows = await response.json().catch(() => null);
+    const row = Array.isArray(rows) ? rows[0] : rows;
+    if (response.ok && row && typeof row.active_children === 'number') activeChildren.set(org.id, row.active_children);
+  }));
+
+  const childLimitOf = (org: OrgRow): number | null => {
+    if (org.org_type === 'vys' || org.subscription_status === 'exempt') return null;
+    if (org.plan === 'full_custom') return org.plan_child_limit && org.plan_child_limit > 0 ? org.plan_child_limit : null;
+    return PLAN_TIERS[org.plan ?? '']?.childLimit ?? FREE_CHILD_LIMIT;
+  };
+  // Kolik klub platí v přepočtu na měsíc (roční platba = 10 měsíců).
+  const monthlyCzkOf = (org: OrgRow): number => {
+    const tier = PLAN_TIERS[org.plan ?? ''];
+    if (!tier || org.subscription_status !== 'active') return 0;
+    return org.plan_interval === 'year' ? Math.round((tier.monthlyCzk * YEARLY_MONTHS_CHARGED) / 12) : tier.monthlyCzk;
+  };
+
   const organizations = orgs.map((org) => ({
     id: org.id,
     name: org.name,
@@ -111,29 +146,31 @@ async function loadOverview() {
     aresName: org.ares_name,
     subscriptionStatus: org.subscription_status,
     trialEndsAt: org.trial_ends_at,
-    // "next payment date": end of trial while trialing, else current period end
-    nextPaymentAt: org.subscription_status === 'trialing' ? org.trial_ends_at : org.subscription_ends_at,
+    plan: org.org_type === 'vys' ? 'full_custom' : org.plan ?? 'free',
+    planInterval: PLAN_TIERS[org.plan ?? ''] ? (org.plan_interval === 'year' ? 'year' : 'month') : null,
+    activeChildren: activeChildren.get(org.id) ?? null,
+    childLimit: childLimitOf(org),
+    paymentFailed: Boolean(PLAN_TIERS[org.plan ?? ''] && org.plan_payment_failed_at),
+    monthlyCzk: monthlyCzkOf(org),
+    // Další platba: konec měsíce zdarma, jinak konec zaplaceného období. Jen u placené plné verze.
+    nextPaymentAt: !PLAN_TIERS[org.plan ?? ''] ? null : org.subscription_status === 'trialing' ? org.trial_ends_at : org.subscription_ends_at,
     coachCount: counts.get(org.id)?.coaches ?? 0,
     participantCount: counts.get(org.id)?.participants ?? 0,
     createdAt: org.created_at,
-    // Klub na pozvánku zdarma: aktivní, ale bez předplatného u nás.
-    free: org.subscription_status === 'active' && !org.stripe_customer_id,
     // Jak daleko je klub s platbami kartou (Stripe Connect). U Team VYS nedává smysl.
     cardPayments: org.org_type === 'vys' ? null : org.stripe_connect_charges_enabled ? 'ready' : org.stripe_connect_account_id ? 'started' : 'none',
   }));
 
-  // Do příjmu se počítají jen platící kluby, ne ty na pozvánku zdarma.
-  const activeCount = organizations.filter((org) => org.subscriptionStatus === 'active' && !org.free).length;
+  const paid = organizations.filter((org) => Boolean(PLAN_TIERS[org.plan]));
 
   return {
     organizations,
     totals: {
       orgCount: organizations.length,
-      activeCount,
-      freeCount: organizations.filter((org) => org.free).length,
-      trialingCount: organizations.filter((org) => org.subscriptionStatus === 'trialing').length,
-      pastDueCount: organizations.filter((org) => org.subscriptionStatus === 'past_due').length,
-      monthlyRevenueCzk: activeCount * ORG_MONTHLY_PRICE_CZK,
+      payingCount: paid.filter((org) => org.subscriptionStatus === 'active').length,
+      trialingCount: paid.filter((org) => org.subscriptionStatus === 'trialing').length,
+      freeCount: organizations.filter((org) => org.orgType !== 'vys' && org.plan === 'free').length,
+      monthlyRevenueCzk: organizations.reduce((sum, org) => sum + org.monthlyCzk, 0),
     },
   };
 }

@@ -64,7 +64,9 @@ docs/          dokumentace (tenhle soubor, nfc-karticka-zaloha.md)
 | `adminOrgId()` | vrátí `app_profiles.org_id`, fallback `VYS_ORG_ID` |
 
 Navíc **org write lock**: organizace ve stavu `pending_approval` / `past_due` / `canceled`
-mají zablokované všechny zápisové metody.
+mají zablokované všechny zápisové metody. Od 22. 12. 2026 se do `past_due` kvůli předplatnému
+nikdo nedostane (neprošlá platba klub nezamyká, viz „Ceník klubů“); `canceled` zůstává jen pro
+zamítnutou registraci a ruční vypnutí super adminem.
 
 **Skupiny endpointů:** veřejné (`/api/public/*`, `/api/courses`, `/api/camps`, `/api/ticket/:id`),
 autentizace (telefon + trenér), rodič, účastník, **hra Souboj maskotů** (`/api/game/profile|battle-result|upgrade|leaderboard`, sekce „Souboj maskotů“ v server.js — server losuje trofeje ±25–35, hlídá tier bota, denní limit 25 a strop granulí 80), trenér, platby (`/api/payments/*`),
@@ -295,13 +297,14 @@ a právní: `/obchodni-podminky`, `/ochrana-osobnich-udaju`, `/zpracovatelska-sm
   `hand-story-section` (ruka s telefonem, obrazovky se střídají při scrollu), `pricing-section` (jedna cena s přepínačem
   období, kalkulačka na dítě, zprovoznění, FAQ), `app-showcase` (App Store, návod pro rodiče). Rámečky zařízení: `device-frames.tsx`.
 - Přihlášení, registrace i nastavení hesla sdílí tmavý `src/components/auth/auth-shell.tsx` (`AuthShell`, `AuthCollapse`);
-  registrace je tříkrokový průvodce. Styl polí: `.auth-input` v `globals.css`.
+  registrace je dvoukrokový průvodce (na pozvánku tříkrokový, s moduly). Styl polí: `.auth-input` v `globals.css`.
 - **Screenshoty a videa jsou s vymyšlenými daty včetně kroužků** (`public/fotky/v2/*.webp`, `navod-*.mp4`). Přefocení:
   `scripts/demo-shots/` — `fixture-server.mjs` (místní server, tváří se jako Supabase REST i API) + `fake-products.mjs`
   (vymyšlený katalog) + launch konfigurace `aplikacevys-demo` (port 3111) + `admin-shots.mjs`; telefonní obrazovky a
   koordinátora fotí `site-app-shots.mjs` z dev náhledu appky (390×797, stavový řádek dokresluje `PhoneScreen`), videa
   návodu natáčí `guide-videos.mjs`. Zařízení (`MacbookFrame`, `PhoneFrame`) jsou kreslená v CSS.
-- Ceny na webu musí sedět na třech místech: `ORG_PLANS` (server), `pricing-section.tsx`, `registration-form.tsx`.
+- Ceny klubů jsou na třech místech a musí sedět: `ORG_PLAN_TIERS` (server, tam se účtuje), `src/lib/org-plans.ts`
+  (web: ceník i registrace) a `supabase/functions/organizations-overview` (přehled super admina). Viz „Ceník klubů“.
 - **Ukázkový admin `testadmin1` (od 13. 12. 2026)** pro prezentace: na `/admin/prihlaseni` stačí napsat `testadmin1`, heslo
   se schová. Nastaví cookie `vys_admin_ukazka=1` (12 h) a `/admin` pak vykreslí `AdminDemoPage` ještě před kontrolou
   přihlášení. Celý admin běží nad vymyšleným klubem „Sportovní klub Ukázka“ v paměti prohlížeče (`src/lib/demo/`:
@@ -1059,7 +1062,79 @@ přihlašovací e-maily ze Supabase jsou pořád společné s hlavičkou Team VY
 tabulka `org_invites`, platí 60 dní, jednou). Odkaz `/registrace?pozvanka=KÓD` → formulář bez balíčku a bez
 karty, IČO nepovinné → `POST /api/orgs/register` s `inviteCode` založí klub rovnou jako `active` bez
 `stripe_customer_id` (bez schvalování) přes `provisionOrganization` a pošle uvítací e-mail s prvními kroky.
-Klub zdarma = `active` + prázdné `stripe_customer_id`; do příjmu v přehledu organizací se nepočítá.
+Od 22. 12. 2026 má pozvaný klub `plan = 'full_custom'` (plná verze po dohodě, bez placení, bez limitu dětí);
+do příjmu v přehledu organizací se nepočítá.
+
+## Ceník klubů: verze zdarma a plná verze podle dětí (od 22. 12. 2026)
+
+David: „nově to bude zdarma, ale jen základní funkce a velmi omezené, pak plná verze a balíčky podle dětí“.
+Starý ceník (2 490 Kč za všechno, půlroční a roční sleva, karta při registraci) je pryč.
+
+| Balíček (`organizations.plan`) | Limit aktivních dětí | Cena |
+|---|---|---|
+| `free` | 20 | 0 Kč, bez karty, bez časového omezení |
+| `full_100` | 100 | 990 Kč měsíčně / 9 900 Kč ročně |
+| `full_300` | 300 | 2 490 Kč měsíčně / 24 900 Kč ročně |
+| `full_600` | 600 | 3 490 Kč měsíčně / 34 900 Kč ročně |
+| `full_custom` | `plan_child_limit`, prázdné = bez limitu | po dohodě (pozvánka, partner, Team VYS) |
+
+Roční platba = 10 měsíců. První měsíc plné verze je zdarma, jednou za klub (`trial_ends_at` prázdné = ještě ho
+nečerpal). Čísla se mění na serveru v `ORG_PLAN_TIERS`, `ORG_FREE_CHILD_LIMIT`, `ORG_TRIAL_DAYS`
+a stejně v `aplikacevys.cz/src/lib/org-plans.ts` a v edge funkci `organizations-overview`.
+
+**Aktivní dítě** = dítě se zaplaceným nákupem v klubu za posledních 180 dní. Počítá ho jen SQL funkce
+`teamvys_org_child_usage(p_org, p_participant)` (EXECUTE má jen `service_role`). Z docházky se počítat nedá,
+`child_attendance_records.attendees` nese jen jména.
+
+**Co verze zdarma umí:** evidence dětí a rodičů, kroužky, platby kartou na účet klubu (bez nich by zápis
+dítěte nevznikl), ruční docházka, appka. **Co nemá:** všechny moduly (koordinátoři, NFC, herní profil, chat,
+první lekce zdarma, tábory, workshopy), výplaty trenérům ze Stripu klubu, hromadné zprávy, a v adminu sekce
+Statistiky, Zprávy, Dokumenty, Výplaty, Faktury, Finance a Nadace.
+
+**Jak se to vynucuje:**
+- `feature_flags.plan_full` (píše jen server, `featureFlagsForPlan`). Admin podle něj schová sekce
+  (`FULL_PLAN_SECTIONS` + `hiddenSectionsFor`), kartu Moduly nahradí jednou větou a schová kartu Výplaty trenérům.
+  Při přechodu na zdarma se moduly vypnou a uloží do `feature_flags.plan_saved_modules`, po návratu se vrátí.
+- Server: `assertOrgFullPlan` vrací 403 u `PATCH /api/admin/modules`, `POST /api/admin/broadcasts`
+  a `PUT /api/orgs/payout-stripe`. Dokumenty a finance jsou schované jen v adminu.
+- Limit dětí: `assertOrgHasRoomForChild(product.org_id, participantId)` hned za `ensureProductCapacity` na
+  pěti místech (platba kartou, členství s obnovou, checkout, poukaz, žádost nadaci). Plný klub → 409
+  „Klub … má teď plno“, správci přijde e-mail nejvýš jednou denně (`plan_limit_notified_at`). Dítě, které už
+  aktivní je, platí dál. Docházka se neblokuje. **Mezera:** klub, který nevybírá přes appku, limit nenaplní.
+
+**Registrace** (`POST /api/orgs/register`) je bez karty a bez Stripu: klub vznikne jako `free`
++ `pending_approval`, super admin ho schválí (`/api/orgs/:orgId/approve` → `active`, žádná zkušební doba).
+IČO a ARES zůstává. Pozvánka = `full_custom`, hned aktivní, ptá se na moduly. `/api/orgs/finalize` už není.
+
+**Plná verze z adminu** (Nastavení → Předplatné, `org-plan-card.tsx`, `useOrgPlan` drží stav pro celý admin):
+
+| Endpoint | Co dělá |
+|---|---|
+| `GET /api/orgs/plan` | balíček, limit, aktivní děti, ceník, termíny, `featureFlags` |
+| `POST /api/orgs/plan/checkout` | Stripe Checkout (subscription, `price_data` + `product_data`, metadata `org_plan_checkout`, `org_id`, `plan`, `interval`); balíček menší než počet dětí odmítne |
+| `POST /api/orgs/plan/confirm` | po návratu ověří session u Stripu, na webhook nečeká; umí i novou kartu |
+| `POST /api/orgs/plan/change` | jiný balíček nebo období (`subscriptions.update`, poměrné doúčtování) |
+| `POST /api/orgs/plan/cancel`, `/resume` | zrušení ke konci období a jeho odvolání |
+| `POST /api/orgs/plan/card` | Checkout v režimu `setup`; nová karta se nastaví jako výchozí a zkusí doplatit dluh |
+| `GET /api/orgs/plan/invoices` | doklady ze Stripu |
+
+Správce se ze Stripu vrací na `/admin?predplatne=<id session>` (`admin/page.tsx` podle parametru otevře
+Nastavení). Adresu návratu skládá server sám (`orgPlanReturnBase`: jen aplikacevys.cz nebo localhost).
+
+**Webhook platformy:** `checkout.session.completed` s `org_plan_checkout` → `applyOrgPlanCheckoutSession`;
+`customer.subscription.updated/deleted` → `syncOrgSubscriptionStatus` (pozná se podle metadat, cizí
+předplatná ignoruje; konec předplatného = `downgradeOrgToFree`, klub běží dál zdarma); `invoice.paid`
+→ `handleOrgInvoicePaid` (nulovou fakturu zkušebního měsíce přeskočí). Neprošlá platba jen zapíše
+`plan_payment_failed_at`; po 14 dnech klub převede na zdarma denní běh `/api/cron/pass-reminders`
+(`enforceOrgPlanPayments`) a předplatné u Stripu zruší.
+
+**Jednička u Nastavení** svítí i za předplatné (`plan:<org>:<stav>`): 90 % limitu, plno, neprošlá platba.
+
+**Zkoušky:** `node scripts/zkouska-cenik-klubu.js` (43 kontrol nad skutečnými trasami serveru, Stripe i databáze podvržené v paměti).
+**Se skutečným Stripem nevyzkoušeno** (chybí zkušební klíč `sk_test_`).
+
+**Past:** podmínky pro kluby (`/obchodni-podminky`, bod 4) pořád popisují starý ceník. Text patří do chatu
+Úřední a mění se spolu s `LEGAL_VERSION` v obou repech.
 
 ## Chat: rodič ↔ trenér, rodič i trenér ↔ podpora klubu, skupiny míst (od 14. 12. 2026)
 
