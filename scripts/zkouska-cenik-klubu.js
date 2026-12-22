@@ -59,8 +59,8 @@ class FakeStripe {
     this.products = this.prices = this.paymentIntents = {};
   }
 }
-// Dokončení platby u Stripu: vznikne předplatné se zkušebním měsícem.
-function pay(sessionId, status = 'trialing') {
+// Dokončení platby u Stripu: vznikne zaplacené předplatné.
+function pay(sessionId, status = 'active') {
   const s = sessions[sessionId];
   const id = `sub_${Object.keys(subs).length + 1}`;
   subs[id] = { id, customer: 'cus_1', status, metadata: s.params.subscription_data.metadata, cancel_at_period_end: false, cancel_at: null, trial_end: s.params.subscription_data.trial_period_days ? now() + 30 * 86400 : null, items: { data: [{ id: 'si_1', current_period_end: now() + 30 * 86400, price: { product: 'prod_1', unit_amount: s.params.line_items[0].price_data.unit_amount } }] } };
@@ -143,7 +143,7 @@ const server = app.listen(0, async () => {
     // ── stav verze zdarma
     reset(); active = 12;
     r = await call('GET', '/api/orgs/plan');
-    check('stav: zdarma, 12 z 20 dětí, tři balíčky', r.status === 200 && r.body.plan === 'free' && r.body.full === false && r.body.childLimit === 20 && r.body.activeChildren === 12 && r.body.tiers.length === 3 && r.body.tiers[0].monthlyCzk === 990 && r.body.tiers[1].yearlyCzk === 24900 && r.body.trialAvailable === true, JSON.stringify(r.body).slice(0, 160));
+    check('stav: zdarma, 12 z 20 dětí, tři balíčky, bez zkušební doby', r.status === 200 && r.body.plan === 'free' && r.body.full === false && r.body.childLimit === 20 && r.body.activeChildren === 12 && r.body.tiers.length === 3 && r.body.tiers[0].monthlyCzk === 990 && r.body.tiers[1].yearlyCzk === 24900 && r.body.trialAvailable === false && r.body.trialDays === 0, JSON.stringify(r.body).slice(0, 160));
 
     // ── zámky verze zdarma
     r = await call('PATCH', '/api/admin/modules', { modules: { nfc: true } });
@@ -173,13 +173,13 @@ const server = app.listen(0, async () => {
     check('neznámý balíček server odmítne', r.status === 400, msg(r));
     r = await call('POST', '/api/orgs/plan/checkout', { plan: 'full_300', interval: 'year', origin: 'https://zly.example' });
     const co = stripeCalls[0]?.[1];
-    check('pokladna: 24 900 Kč ročně, měsíc zdarma, návrat jen na náš web', r.status === 200 && co.line_items[0].price_data.unit_amount === 2490000 && co.line_items[0].price_data.recurring.interval === 'year' && co.subscription_data.trial_period_days === 30 && co.success_url.startsWith('https://www.aplikacevys.cz/admin?predplatne=') && co.customer_email === 'klub@example.com' && co.metadata.org_id === ORG, msg(r));
+    check('pokladna: 24 900 Kč ročně, platí se hned, návrat jen na náš web', r.status === 200 && co.line_items[0].price_data.unit_amount === 2490000 && co.line_items[0].price_data.recurring.interval === 'year' && !co.subscription_data.trial_period_days && !/zdarma/.test(co.line_items[0].price_data.product_data.description) && co.success_url.startsWith('https://www.aplikacevys.cz/admin?predplatne=') && co.customer_email === 'klub@example.com' && co.metadata.org_id === ORG, msg(r));
     const sid = r.body.id;
     r = await call('POST', '/api/orgs/plan/confirm', { sessionId: sid });
     check('nedokončená platba plnou verzi nezapne', r.status === 409 && org().plan === 'free', msg(r));
     const subId = pay(sid);
     r = await call('POST', '/api/orgs/plan/confirm', { sessionId: sid });
-    check('po zaplacení: plná verze do 300 dětí, zkušební měsíc', r.status === 200 && r.body.plan === 'full_300' && r.body.full === true && r.body.interval === 'year' && r.body.priceCzk === 24900 && r.body.childLimit === 300 && r.body.trialEndsAt && org().subscription_status === 'trialing' && org().stripe_subscription_id === subId && org().stripe_customer_id === 'cus_1', msg(r));
+    check('po zaplacení: plná verze do 300 dětí, bez zkušební doby', r.status === 200 && r.body.plan === 'full_300' && r.body.full === true && r.body.interval === 'year' && r.body.priceCzk === 24900 && r.body.childLimit === 300 && r.body.trialEndsAt === null && r.body.trialAvailable === false && org().subscription_status === 'active' && org().trial_ends_at === null && org().stripe_subscription_id === subId && org().stripe_customer_id === 'cus_1', msg(r));
     check('po zaplacení: zapnou se výchozí moduly', org().feature_flags.plan_full === true && org().feature_flags.module_chat === true && org().feature_flags.trainer_camps === true && org().feature_flags.module_nfc === false);
     r = await call('POST', '/api/orgs/plan/confirm', { sessionId: sid });
     check('druhé potvrzení nic nerozbije', r.status === 200 && r.body.plan === 'full_300');
@@ -203,9 +203,9 @@ const server = app.listen(0, async () => {
     r = await call('POST', '/api/orgs/plan/resume');
     check('obnovení: zrušení je pryč', r.status === 200 && r.body.cancelAt === null, msg(r));
 
-    // ── nulová faktura zkušebního měsíce a doklady
+    // ── nulová faktura a doklady
     r = await hook('invoice.paid', { id: 'in_0', customer: 'cus_1', amount_paid: 0, lines: { data: [{ period: { end: now() + 86400 } }] } });
-    check('nulová faktura zkušebního měsíce stav nemění', r.status === 200 && org().subscription_status === 'trialing', msg(r));
+    check('nulová faktura stav nemění', r.status === 200 && org().subscription_status === 'active', msg(r));
     r = await call('GET', '/api/orgs/plan/invoices');
     check('doklady: jen skutečné platby', r.status === 200 && r.body.invoices.length === 1 && r.body.invoices[0].amountCzk === 2490 && r.body.invoices[0].url.startsWith('https://invoice.stripe.com/'), msg(r));
 
@@ -233,11 +233,11 @@ const server = app.listen(0, async () => {
     check('po 14 dnech bez platby: verze zdarma, předplatné zrušené, klub běží', org().plan === 'free' && org().subscription_status === 'active' && org().stripe_subscription_id === null && stripeCalls.some((c) => c[0] === 'sub.cancel') && org().feature_flags.plan_full === false && org().feature_flags.module_nfc === false, `${r.status} ${JSON.stringify(r.body).slice(0, 120)}`);
     check('volby modulů si klub pamatuje', org().feature_flags.plan_saved_modules?.nfc === true && org().feature_flags.plan_saved_modules?.coordinators === true);
 
-    // ── návrat na plnou verzi: bez druhého měsíce zdarma, moduly zpátky
+    // ── návrat na plnou verzi: zákazník u Stripu zůstává, moduly zpátky
     stripeCalls = [];
     r = await call('POST', '/api/orgs/plan/checkout', { plan: 'full_300', interval: 'month' });
     const co2 = stripeCalls[0]?.[1];
-    check('druhý přechod: měsíc zdarma už není a zákazník u Stripu zůstává', r.status === 200 && !co2.subscription_data.trial_period_days && co2.customer === 'cus_1' && !co2.customer_email, msg(r));
+    check('druhý přechod: platí se hned a zákazník u Stripu zůstává', r.status === 200 && !co2.subscription_data.trial_period_days && co2.customer === 'cus_1' && !co2.customer_email, msg(r));
     const sub2 = pay(r.body.id, 'active');
     r = await hook('checkout.session.completed', sessions[r.body.id]);
     check('webhook sám zapne plnou verzi a vrátí moduly', r.status === 200 && org().plan === 'full_300' && org().subscription_status === 'active' && org().feature_flags.module_nfc === true && org().feature_flags.module_coordinators === true && !org().feature_flags.plan_saved_modules, msg(r));

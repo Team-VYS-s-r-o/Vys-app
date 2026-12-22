@@ -1078,8 +1078,8 @@ Starý ceník (2 490 Kč za všechno, půlroční a roční sleva, karta při re
 | `full_600` | 600 | 3 490 Kč měsíčně / 34 900 Kč ročně |
 | `full_custom` | `plan_child_limit`, prázdné = bez limitu | po dohodě (pozvánka, partner, Team VYS) |
 
-Roční platba = 10 měsíců. První měsíc plné verze je zdarma, jednou za klub (`trial_ends_at` prázdné = ještě ho
-nečerpal). Čísla se mění na serveru v `ORG_PLAN_TIERS`, `ORG_FREE_CHILD_LIMIT`, `ORG_TRIAL_DAYS`
+Roční platba = 10 měsíců. **Zkušební měsíc plné verze není** (David 22. 12. 2026: „ten měsíc zdarma nedávej“),
+platí se hned při zapnutí; `ORG_TRIAL_DAYS = 0`, kladné číslo by ho vrátilo jednou za klub. Čísla se mění na serveru v `ORG_PLAN_TIERS`, `ORG_FREE_CHILD_LIMIT`, `ORG_TRIAL_DAYS`
 a stejně v `aplikacevys.cz/src/lib/org-plans.ts` a v edge funkci `organizations-overview`.
 
 **Aktivní dítě** = dítě se zaplaceným nákupem v klubu za posledních 180 dní. Počítá ho jen SQL funkce
@@ -1124,7 +1124,7 @@ Nastavení). Adresu návratu skládá server sám (`orgPlanReturnBase`: jen apli
 **Webhook platformy:** `checkout.session.completed` s `org_plan_checkout` → `applyOrgPlanCheckoutSession`;
 `customer.subscription.updated/deleted` → `syncOrgSubscriptionStatus` (pozná se podle metadat, cizí
 předplatná ignoruje; konec předplatného = `downgradeOrgToFree`, klub běží dál zdarma); `invoice.paid`
-→ `handleOrgInvoicePaid` (nulovou fakturu zkušebního měsíce přeskočí). Neprošlá platba jen zapíše
+→ `handleOrgInvoicePaid` (nulovou fakturu přeskočí). Neprošlá platba jen zapíše
 `plan_payment_failed_at`; po 14 dnech klub převede na zdarma denní běh `/api/cron/pass-reminders`
 (`enforceOrgPlanPayments`) a předplatné u Stripu zruší.
 

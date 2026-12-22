@@ -14510,7 +14510,7 @@ app.get('/api/game/leaderboard', asyncRoute(async (request, response) => {
 //
 // Tohle je zdroj pravdy pro účtování. Stejná čísla ukazuje prodejní web
 // (aplikacevys.cz `src/lib/org-plans.ts`) — měnit obě místa najednou.
-const ORG_TRIAL_DAYS = 30; // první měsíc plné verze zdarma, jednou za klub
+const ORG_TRIAL_DAYS = 0; // 0 = bez zkušební doby, plná verze se platí hned (David 22. 12. 2026). Kladné číslo ji vrátí, jednou za klub.
 const ORG_SELF_REGISTRATION_ENABLED = true;
 const ORG_FREE_CHILD_LIMIT = 20;
 const ORG_YEARLY_MONTHS_CHARGED = 10; // roční platba = 10 měsíců, dva jsou zdarma
@@ -14648,7 +14648,7 @@ async function notifyOrgChildLimitReached(org, limit) {
       '',
       full
         ? 'Větší balíček vyberete v administraci: Nastavení, část Předplatné. Změna platí hned a rodič může zaplatit znovu.'
-        : `Plnou verzi zapnete v administraci: Nastavení, část Předplatné. Zabere to pár minut${org.trial_ends_at ? '' : ', první měsíc je zdarma'} a rodič pak může zaplatit znovu.`,
+        : `Plnou verzi zapnete v administraci: Nastavení, část Předplatné. Zabere to pár minut a rodič pak může zaplatit znovu.`,
       '',
       `${WEB_APP_URL}/admin`,
       '',
@@ -14884,7 +14884,7 @@ async function handleOrgInvoicePaid(invoice) {
   const org = await orgByStripeCustomerId(customerId);
   if (!org) return; // not an org-subscription invoice
   if (org.subscription_status === 'pending_approval') return; // approval gate: Stripe events must not activate a pending org
-  // Nulová faktura na začátku měsíce zdarma nic nemění; klub bez placeného balíčku taky ne.
+  // Nulová faktura (zkušební doba, dobropis při změně balíčku) nic nemění; klub bez placeného balíčku taky ne.
   if (!(Number(invoice.amount_paid) > 0) || !ORG_PLAN_TIERS[org.plan]) return;
 
   const periodEnd = invoice.lines?.data?.[0]?.period?.end;
@@ -15037,7 +15037,7 @@ async function sendOrgOnboardingEmail(org, adminName, trialEndsAt, { free = fals
     ? ['Systém máte od nás zdarma. Kartu jsme po vás nechtěli a nic se vám nestrhává.']
     : [
       `Začínáte ve verzi zdarma: do ${ORG_FREE_CHILD_LIMIT} aktivních dětí, bez karty a bez časového omezení.`,
-      'Až budete chtít víc dětí nebo další funkce, plnou verzi zapnete v administraci v Nastavení. První měsíc plné verze je zdarma.',
+      'Až budete chtít víc dětí nebo další funkce, plnou verzi zapnete v administraci v Nastavení, část Předplatné.',
     ];
   const lines = [
     `Dobrý den, ${adminName},`,
@@ -15390,7 +15390,7 @@ app.post('/api/orgs/register', asyncRoute(async (request, response) => {
 
 // --- Předplatné klubu: verze zdarma / plná verze ------------------------------
 // Admin → Nastavení → Předplatné. Klub začíná zdarma, plnou verzi si zapne přes
-// Stripe Checkout (první měsíc zdarma, jednou za klub), balíček mění a ruší sám.
+// Stripe Checkout (platí se hned, zkušební doba je vypnutá přes ORG_TRIAL_DAYS), balíček mění a ruší sám.
 async function requireOrgAdminWithPlan(request) {
   const profile = await requireAdmin(request);
   const orgId = await adminOrgId(profile);
@@ -15417,7 +15417,7 @@ async function orgPlanStatus(org) {
     activeChildDays: ORG_ACTIVE_CHILD_DAYS,
     freeChildLimit: ORG_FREE_CHILD_LIMIT,
     trialDays: ORG_TRIAL_DAYS,
-    trialAvailable: !org.trial_ends_at,
+    trialAvailable: ORG_TRIAL_DAYS > 0 && !org.trial_ends_at,
     trialEndsAt: tier && org.subscription_status === 'trialing' ? org.trial_ends_at : null,
     renewsAt: tier ? org.subscription_ends_at || null : null,
     cancelAt: tier ? org.plan_cancel_at || null : null,
@@ -15485,7 +15485,7 @@ app.post('/api/orgs/plan/checkout', asyncRoute(async (request, response) => {
 
   const base = orgPlanReturnBase(request);
   const metadata = { org_plan_checkout: 'true', org_id: org.id, plan, interval };
-  const trial = !org.trial_ends_at; // měsíc zdarma jen jednou za klub
+  const trial = ORG_TRIAL_DAYS > 0 && !org.trial_ends_at; // zkušební doba jen jednou za klub, teď vypnutá
   const session = await orgPlanStripeCall(org.id, () => stripe.checkout.sessions.create({
     mode: 'subscription',
     locale: 'cs',
