@@ -27,6 +27,10 @@
     {
       "path": "/api/cron/empty-coach-hours",
       "schedule": "30 5 * * *"
+    },
+    {
+      "path": "/api/cron/document-reminders",
+      "schedule": "30 16 * * *"
     }
   ]
 }

@@ -1319,18 +1319,15 @@ function brandEmailHtml({ heading, intro, rows = [], extraHtml = '', outro = 'D�
 async function pendingAfterPaymentDocuments(purchase) {
   try {
     const slotProductIds = documentSlotProductIds(purchase.product_id);
-    const activityType = activityTypeKey(purchase.type);
     const { data: slots, error } = await supabase
       .from('document_slots')
-      .select('id,label,product_id,activity_type,sort_order')
+      .select('id,label,org_id,product_id,activity_type,sort_order')
       .eq('org_id', purchase.org_id || VYS_ORG_ID)
       .eq('active', true)
       .eq('required_after_payment', true)
       .order('sort_order', { ascending: true });
     if (error) throw error;
-    const wanted = (slots || []).filter((slot) =>
-      activityTypeKey(slot.activity_type) === activityType
-      && (!slot.product_id || slotProductIds.includes(slot.product_id)));
+    const wanted = afterPaymentSlotsFor(purchase, slots);
     if (wanted.length === 0) return [];
     const { data: docs, error: docsError } = await supabase
       .from('course_documents')
@@ -17148,6 +17145,299 @@ async function runPassReminders({ dryRun = false, onlyPassId = null } = {}) {
   return results;
 }
 
+// ─── Upomínky na dokumenty, které se doplňují až po zaplacení ───────────────
+// U tábora rodič před platbou podepíše jen přihlášku; zdravotní dotazník a prohlášení k odchodu
+// doplní až po ní (document_slots.required_after_payment). Komu chybí, tomu se ozveme do aplikace
+// (zvoneček + push) a e-mailem, nejvýš třikrát na jeden nákup:
+//   'after3'   tři dny po zaplacení, když je akce dál než 14 dní,
+//   'before14' 14 až 4 dny před prvním dnem,
+//   'before3'  3 dny až den před prvním dnem (poslední výzva).
+// Jedna fáze = jeden řádek `document_reminders` s id `<nákup>:<fáze>`. Mezi dvěma upomínkami
+// k jednomu nákupu jsou aspoň dva dny a v den platby nepřijde žádná (rodič má čerstvé potvrzení).
+// Platí pro každý typ aktivity, který takové dokumenty má, nejen pro tábory.
+
+/** První den z textu termínu: „26. 7. – 30. 7. 2027“ i „1. turnus · 8.–12. 7. 2027“ → 2027-07-26 / 2027-07-08. */
+function firstDayInText(value) {
+  const text = String(value || '').replace(/[\s\u00a0\u202f]+/g, ' ');
+  const isoDays = Array.from(text.matchAll(/\d{4}-\d{2}-\d{2}/g), ([iso]) => iso).sort();
+  if (isoDays.length > 0) return isoDays[0];
+  const lastDay = lastDayInText(text);
+  if (!lastDay) return '';
+  const pad = (part) => String(part).padStart(2, '0');
+  // „8.–12. 7. 2027“: oba dny sdílejí měsíc i rok. Číslo před pomlčkou nesmí být měsíc („26. 7. – 30. 7.“).
+  const sharedMonth = text.match(/(?<!\d\.\s*)(?<!\d)(\d{1,2})\.\s*[–-]\s*\d{1,2}\.\s*(\d{1,2})\.\s*(\d{4})/);
+  if (sharedMonth) return `${sharedMonth[3]}-${pad(sharedMonth[2])}-${pad(sharedMonth[1])}`;
+  const first = text.match(/(\d{1,2})\.\s*(\d{1,2})\.(?:\s*(\d{4}))?/);
+  if (!first || Number(first[2]) < 1 || Number(first[2]) > 12 || Number(first[1]) < 1 || Number(first[1]) > 31) return '';
+  if (first[3]) return `${first[3]}-${pad(first[2])}-${pad(first[1])}`;
+  // První datum rok nemá („26. 7. – 30. 7. 2027“): je to rok konce, u turnusu přes Silvestra rok před ním.
+  const year = Number(lastDay.slice(0, 4));
+  const sameYear = `${year}-${pad(first[2])}-${pad(first[1])}`;
+  return sameYear <= lastDay ? sameYear : `${year - 1}-${pad(first[2])}-${pad(first[1])}`;
+}
+
+/** O kolik dní je `toKey` po `fromKey` (oba YYYY-MM-DD). */
+function dayKeyDiff(fromKey, toKey) {
+  const stamp = (key) => {
+    const [year, month, day] = String(key).split('-').map(Number);
+    return Date.UTC(year, month - 1, day);
+  };
+  return Math.round((stamp(toKey) - stamp(fromKey)) / 86400000);
+}
+
+/** Která upomínka je dnes na řadě; null = žádná. */
+function documentReminderStage({ todayKey, paidDayKey, startDayKey, endDayKey }) {
+  if (endDayKey && endDayKey < todayKey) return null;
+  const daysToStart = startDayKey ? dayKeyDiff(todayKey, startDayKey) : null;
+  // Od prvního dne řeší dokumenty trenér na místě; cron běží večer, „začíná dnes“ by přišlo po všem.
+  if (daysToStart !== null && daysToStart < 1) return null;
+  const daysSincePaid = paidDayKey ? dayKeyDiff(paidDayKey, todayKey) : 99;
+  if (daysToStart !== null && daysToStart <= 3) return daysSincePaid >= 1 ? { stage: 'before3', daysToStart } : null;
+  if (daysToStart !== null && daysToStart <= 14) return daysSincePaid >= 2 ? { stage: 'before14', daysToStart } : null;
+  return daysSincePaid >= 3 ? { stage: 'after3', daysToStart } : null;
+}
+
+/** Dokumenty „po zaplacení“, které k nákupu patří (výchozí pro typ aktivity i ty u produktu). */
+function afterPaymentSlotsFor(purchase, slots) {
+  const slotProductIds = documentSlotProductIds(purchase.product_id);
+  const activityType = activityTypeKey(purchase.type);
+  const orgId = String(purchase.org_id || VYS_ORG_ID);
+  return (slots || []).filter((slot) => String(slot.org_id) === orgId
+    && activityTypeKey(slot.activity_type) === activityType
+    && (!slot.product_id || slotProductIds.includes(slot.product_id)));
+}
+
+function czechAndList(items) {
+  const list = (items || []).filter(Boolean);
+  return list.length <= 1 ? (list[0] || '') : `${list.slice(0, -1).join(', ')} a ${list[list.length - 1]}`;
+}
+
+function daysUntilPhrase(days) {
+  if (days === 1) return 'zítra';
+  return days < 5 ? `za ${days} dny` : `za ${days} dní`;
+}
+
+/** Texty jedné upomínky: zpráva do aplikace i e-mail. `missing` = [{ label, fulfillment }]. */
+function documentReminderContent({ purchase, termText, missing, stage, daysToStart, brand = VYS_EMAIL_BRAND }) {
+  const childName = optionalString(purchase.participant_name) || 'Vaše dítě';
+  const title = optionalString(purchase.title) || 'Nákup';
+  const place = optionalString(purchase.place);
+  const isCamp = isCampType(purchase.type);
+  const isWorkshop = normalizeActivityType(purchase.type) === 'Workshop';
+  const noun = isCamp ? 'Tábor' : isWorkshop ? 'Workshop' : 'Akce';
+  const toNoun = isCamp ? 'K táboru' : isWorkshop ? 'K workshopu' : 'K nákupu';
+  const onNoun = isCamp ? 'na tábor' : isWorkshop ? 'na workshop' : 'na akci';
+  const labels = missing.map((slot) => String(slot.label || '').trim()).filter(Boolean);
+  const isLast = stage === 'before3';
+  const starts = stage === 'after3' || !daysToStart ? null : daysUntilPhrase(daysToStart);
+
+  const heading = starts ? `${noun} začíná ${starts}, chybí dokumenty` : `${toNoun} ještě chybí dokumenty`;
+  const subject = `${heading} — ${childName}`;
+  const mustHave = `Bez doplněných dokumentů dítě ${onNoun} nemůžeme přijmout.`;
+  const where = 'Najdete je v aplikaci v sekci Děti u jména dítěte, svítí tam jako chybějící.';
+  const appBody = [
+    `${title}${termText ? `, ${termText}` : ''}: ještě chybí ${czechAndList(labels)}.`,
+    'Doplníte to v aplikaci v sekci Děti.',
+    isLast ? mustHave : null,
+  ].filter(Boolean).join(' ');
+
+  const intro = isLast
+    ? `${noun} začíná ${starts} a u přihlášky pořád chybí dokumenty uvedené níže. ${mustHave} Doplňte je prosím ještě dnes, zabere to pár minut.`
+    : starts
+      ? `${noun} začíná ${starts} a u přihlášky ještě chybí dokumenty uvedené níže. Doplňte je prosím v aplikaci, zabere to pár minut.`
+      : `Děkujeme za přihlášku. Aby bylo ${onNoun} všechno připravené, zbývá v aplikaci doplnit dokumenty uvedené níže. Zabere to pár minut.`;
+  const hintOf = (slot) => (slot.fulfillment === 'upload'
+    ? 'Formulář si v aplikaci stáhnete, podepíšete a nahrajete zpět. Stačí fotka.'
+    : 'Vyplníte a podepíšete přímo v aplikaci.');
+  const ticketNote = isCamp ? 'Vstupenka s QR kódem se v aplikaci zobrazí, jakmile budou dokumenty doplněné.' : null;
+  const contact = brand.contactEmail ? `Kdyby cokoliv, napište na ${brand.contactEmail}.` : null;
+
+  const text = [
+    'Dobrý den,',
+    '',
+    intro,
+    '',
+    `Dítě: ${childName}`,
+    `${noun}: ${title}`,
+    termText ? `Termín: ${termText}` : null,
+    place ? `Místo: ${place}` : null,
+    '',
+    'Co chybí:',
+    ...missing.map((slot) => `- ${String(slot.label || '').trim()}: ${hintOf(slot)}`),
+    '',
+    where,
+    ticketNote,
+    '',
+    `Otevřít aplikaci: ${PARENT_APP_URL}`,
+    '',
+    ...(contact ? [contact, ''] : []),
+    `Děkujeme, ${brand.name}`,
+  ].filter((line) => line !== null).join('\n');
+
+  const missingHtml = missing.map((slot) => `<p style="margin:0 0 10px;font-size:14px;line-height:1.5;color:#3F3A52"><b style="color:#140E26">${escapeHtml(String(slot.label || '').trim())}</b><br/>${escapeHtml(hintOf(slot))}</p>`).join('');
+  const html = brandEmailHtml({
+    brand,
+    heading: escapeHtml(heading),
+    intro: escapeHtml(intro),
+    rows: [
+      ['Dítě', childName],
+      [noun, title],
+      termText ? ['Termín', termText] : null,
+      place ? ['Místo', place] : null,
+    ],
+    extraHtml: `<div style="margin:4px 0 16px;padding:16px 18px 6px;border-radius:14px;background:#F6F3FF;border:1px solid rgba(124,58,237,0.18)"><p style="margin:0 0 10px;font-size:15px;font-weight:800;color:#140E26">Co chybí</p>${missingHtml}</div>`
+      + `<p style="margin:0 0 4px;font-size:14px;line-height:1.6;color:#3F3A52">${escapeHtml(where)}${ticketNote ? ` ${escapeHtml(ticketNote)}` : ''}</p>`
+      + `<div style="margin:20px 0 4px"><a href="${PARENT_APP_URL}" style="display:inline-block;background:#7C3AED;color:#ffffff;text-decoration:none;font-weight:700;font-size:15px;padding:13px 26px;border-radius:999px">Otevřít aplikaci</a></div>`,
+  });
+
+  return { subject, text, html, appTitle: subject, appBody };
+}
+
+/**
+ * Projde zaplacené nákupy s dokumenty „po zaplacení“ a těm, kterým něco chybí a jsou dnes na řadě,
+ * pošle upomínku. `dryRun` jen vrátí, komu by šla (bez jmen), nic nezapíše ani neodešle.
+ */
+async function runDocumentReminders({ dryRun = false, onlyPurchaseId = null, todayKey = pragueDayKey() } = {}) {
+  const results = { candidates: 0, sent: 0, inApp: 0, alreadySent: 0, tooSoon: 0, noEmail: 0, noRecipient: 0, failed: 0, details: [] };
+
+  const { data: slotRows, error: slotError } = await supabase
+    .from('document_slots')
+    .select('id,label,org_id,product_id,activity_type,fulfillment,sort_order')
+    .eq('active', true)
+    .eq('required_after_payment', true)
+    .order('sort_order', { ascending: true });
+  if (slotError) throw slotError;
+  const slots = slotRows || [];
+  if (slots.length === 0) return results;
+  const typeKeys = new Set(slots.map((slot) => activityTypeKey(slot.activity_type)));
+
+  // Starší nákupy už mají akci dávno za sebou.
+  const sinceIso = new Date(Date.now() - 400 * 86400000).toISOString();
+  const purchases = (await chatAllRows(() => supabase
+    .from('parent_purchases')
+    .select('id,product_id,participant_id,participant_name,type,title,place,status,event_date,expires_at,created_at,parent_profile_id,org_id')
+    .eq('status', 'Zaplaceno')
+    .gte('created_at', sinceIso)))
+    .filter((purchase) => purchase.participant_id && purchase.product_id
+      && typeKeys.has(activityTypeKey(purchase.type))
+      && (!onlyPurchaseId || purchase.id === onlyPurchaseId));
+  if (purchases.length === 0) return results;
+
+  // Termín bereme z produktu (admin ho mohl po nákupu posunout), nákup je záloha.
+  const products = await chatSelectIn('products', 'id,type,primary_meta,event_date,expires_at', 'id', purchases.map((purchase) => purchase.product_id));
+  const productById = new Map(products.map((product) => [product.id, product]));
+  const due = [];
+  for (const purchase of purchases) {
+    const product = productById.get(purchase.product_id);
+    const term = product ? purchaseTerm(product) : { event_date: '', expires_at: '' };
+    const termText = optionalString(term.event_date) || optionalString(purchase.event_date) || '';
+    const stage = documentReminderStage({
+      todayKey,
+      paidDayKey: purchase.created_at ? pragueDayKey(new Date(purchase.created_at)) : null,
+      startDayKey: firstDayInText(termText),
+      endDayKey: lastDayInText(term.expires_at || purchase.expires_at || termText),
+    });
+    if (stage) due.push({ purchase, termText, ...stage });
+  }
+  if (due.length === 0) return results;
+
+  const signedRows = await chatSelectIn('course_documents', 'participant_id,product_id,slot_id', 'participant_id',
+    due.map((item) => item.purchase.participant_id), (query) => query.eq('status', 'signed').is('superseded_by', null));
+  const pending = due.map((item) => {
+    const productIds = documentSlotProductIds(item.purchase.product_id);
+    const signed = new Set(signedRows
+      .filter((doc) => doc.participant_id === item.purchase.participant_id && productIds.includes(doc.product_id))
+      .map((doc) => doc.slot_id).filter(Boolean));
+    return { ...item, missing: afterPaymentSlotsFor(item.purchase, slots).filter((slot) => !signed.has(slot.id)) };
+  }).filter((item) => item.missing.length > 0);
+  if (pending.length === 0) return results;
+
+  const sentRows = await chatSelectIn('document_reminders', 'id,purchase_id,sent_at', 'purchase_id', pending.map((item) => item.purchase.id));
+  const emailer = paymentEmailer();
+  const orgNames = new Map();
+  const orgNameOf = async (orgId) => {
+    if (!orgNames.has(orgId)) {
+      const { data: org } = await supabase.from('organizations').select('name').eq('id', orgId).maybeSingle();
+      orgNames.set(orgId, org?.name || 'Organizace');
+    }
+    return orgNames.get(orgId);
+  };
+
+  for (const { purchase, termText, stage, daysToStart, missing } of pending) {
+    const reminderId = `${purchase.id}:${stage}`;
+    const earlier = sentRows.filter((row) => row.purchase_id === purchase.id);
+    if (earlier.some((row) => row.id === reminderId)) {
+      results.alreadySent += 1;
+      continue;
+    }
+    if (earlier.some((row) => row.sent_at && dayKeyDiff(pragueDayKey(new Date(row.sent_at)), todayKey) < 2)) {
+      results.tooSoon += 1;
+      continue;
+    }
+    results.candidates += 1;
+    if (dryRun) {
+      results.details.push({ purchase: purchase.id, stage, daysToStart, missing: missing.map((slot) => slot.label) });
+      continue;
+    }
+
+    const orgId = purchase.org_id || VYS_ORG_ID;
+    let parentProfileId = purchase.parent_profile_id || null;
+    if (!parentProfileId) {
+      const { data: participant } = await supabase.from('participants').select('parent_profile_id').eq('id', purchase.participant_id).maybeSingle();
+      parentProfileId = participant?.parent_profile_id || null;
+    }
+    const to = await profileReceiptEmail(parentProfileId, null);
+    if (!to) results.noEmail += 1;
+    if (!to && !parentProfileId) {
+      results.noRecipient += 1;
+      continue;
+    }
+
+    // Zápis PŘED odesláním: když dva běhy poběží současně, projde jen jeden.
+    const { error: logError } = await supabase.from('document_reminders').insert({
+      id: reminderId,
+      purchase_id: purchase.id,
+      participant_id: purchase.participant_id,
+      parent_profile_id: parentProfileId,
+      org_id: orgId,
+      stage,
+      missing: missing.map((slot) => slot.label),
+      sent_to: to,
+    });
+    if (logError) {
+      if (logError.code === '23505') results.alreadySent += 1;
+      else {
+        console.error(`Document reminder log failed for ${purchase.id}:`, logError);
+        results.failed += 1;
+      }
+      continue;
+    }
+
+    const brand = await emailBrandForOrg(orgId);
+    const content = documentReminderContent({ purchase, termText, missing, stage, daysToStart, brand });
+    // Aplikace: zpráva do zvonečku + push. Nesmí shodit e-mail, a naopak.
+    if (parentProfileId) {
+      try {
+        await deliverPassReminderInApp({ orgId, orgName: await orgNameOf(orgId), parentProfileId, title: content.appTitle, body: content.appBody });
+        results.inApp += 1;
+      } catch (appError) {
+        console.error(`Document reminder in-app message failed for ${purchase.id}:`, appError);
+      }
+    }
+    if (!to || !emailer) continue;
+    try {
+      await emailer.sendMail({ ...emailSenderFor(brand), to, subject: content.subject, text: content.text, html: content.html });
+      results.sent += 1;
+    } catch (sendError) {
+      console.error(`Document reminder email failed for ${purchase.id}:`, sendError);
+      results.failed += 1;
+      // Zápis necháme být — radši jedna neodeslaná upomínka než dvě odeslané.
+    }
+  }
+
+  return results;
+}
+
 /**
  * Spouští Vercel Cron jednou denně. Chráněno `CRON_SECRET` — bez něj by
  * kdokoliv mohl rozesílat e-maily rodičům.
@@ -17262,6 +17552,25 @@ app.get('/api/cron/pass-reminders', asyncRoute(async (request, response) => {
       console.error('Org plan payment check failed:', planError?.message || planError);
     }
   }
+  response.json({ ok: true, dryRun, ...result });
+}));
+
+// Denní upomínky na dokumenty po zaplacení (tábor). Chráněno `CRON_SECRET` jako ostatní rozesílky.
+// `dryRun=1` jen vypíše, komu by upomínka šla; s ním jde přes `day=RRRR-MM-DD` zkusit i jiný den.
+app.get('/api/cron/document-reminders', asyncRoute(async (request, response) => {
+  const secret = process.env.CRON_SECRET;
+  if (!secret) throw httpError('CRON_SECRET není nastavený, upomínky na dokumenty neběží.', 503);
+  if (request.get('authorization') !== `Bearer ${secret}`) throw httpError('Neplatný klíč.', 401);
+  requireServices();
+  const dryRun = request.query.dryRun === '1' || request.query.dryRun === 'true';
+  const day = optionalString(request.query.day);
+  if (day && !/^\d{4}-\d{2}-\d{2}$/.test(day)) throw httpError('Den zadej jako RRRR-MM-DD.', 400);
+  if (day && !dryRun) throw httpError('Jiný den jde zkusit jen s dryRun=1.', 400);
+  const result = await runDocumentReminders({
+    dryRun,
+    onlyPurchaseId: optionalString(request.query.onlyPurchase) || null,
+    ...(day ? { todayKey: day } : {}),
+  });
   response.json({ ok: true, dryRun, ...result });
 }));
 

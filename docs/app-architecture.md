@@ -878,6 +878,15 @@ git -c credential.helper= -c "http.https://github.com/.extraheader=Authorization
   `'after'` (výchozí: karta dítěte, vstupenka, okno po platbě) je počítá mezi povinné. Hned po platbě se v Platbách otevře okno
   „Zaplaceno. Ještě dokumenty" (`PurchaseDocGate` s `justPaid`), jde zavřít a doplnit později. Admin: tři volby u dokumentu
   „Před platbou / Po zaplacení / Nepovinné" (`product-document-slots-card.tsx`). Migrace `20261223100000_…`.
+- **Upomínky na tyhle dokumenty (od 23. 12. 2026):** cron `/api/cron/document-reminders` (denně 16:30 UTC, `CRON_SECRET`),
+  `runDocumentReminders` v `server.js`. Projde zaplacené nákupy (`parent_purchases.status = 'Zaplaceno'`) typů, které mají
+  dokument „po zaplacení", a komu něco chybí, pošle zprávu do zvonečku + push + e-mail. Nejvýš tři na nákup: `after3` (3 dny
+  po zaplacení, akce dál než 14 dní), `before14` (14 až 4 dny před prvním dnem), `before3` (3 dny až den předem, s větou,
+  že bez dokumentů dítě nepřijmeme). V den platby nic, mezi dvěma upomínkami aspoň 2 dny, od prvního dne akce nic.
+  Proti dvojímu odeslání tabulka `document_reminders` (id `<nákup>:<fáze>`, jen service role). První den se čte z textu
+  termínu (`firstDayInText`, bere ho z produktu, ne z nákupu). `?dryRun=1` jen vypíše, komu by šla (bez jmen), s ním jde
+  přes `&day=RRRR-MM-DD` zkusit jiný den. Zkouška bez databáze: `node scripts/zkouska-upominky-dokumentu.js`.
+  **Past:** dvě děti jednoho rodiče na stejném táboře = dvě samostatné upomínky.
   **Past:** appky do verze 1.0.15 sloupec neznají — takový dokument berou jako nepovinný před platbou i po ní (web hned, telefony od 1.0.16).
 - **Tábory Team VYS (od 23. 12. 2026):** výchozí sloty typu `Tábor` jsou tři — „Přihláška na tábor" (elektronická, před platbou;
   smluvní podmínky, storno, závazek zdravého dítěte, GDPR), „Zdravotní dotazník" (elektronický, po zaplacení; klíče `allergies`,
