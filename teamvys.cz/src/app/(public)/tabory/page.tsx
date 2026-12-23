@@ -1,4 +1,4 @@
-import { CampDay, CampDifferences, CampIncluded, CampOffer } from '@/components/camp-sections';
+import { CampDay, CampDifferences, CampIncluded, CampMemories, CampOffer } from '@/components/camp-sections';
 import { PageHero } from '@/components/page-hero';
 import { SubpageCta } from '@/components/subpage-cta';
 
@@ -29,6 +29,15 @@ export default function CampsPage() {
 
       {/* Turnusy, nebo „připravujeme" */}
       <CampOffer />
+
+      {/* Záběry z minulých táborů */}
+      <section className="section-shell pb-20 md:pb-32">
+        <h2 className="text-3xl font-black tracking-tight text-white md:text-6xl">Takhle to u nás vypadá</h2>
+        <p className="mt-3 max-w-xl text-base font-medium leading-7 text-white/65 md:text-lg">Záběry z našich minulých táborů.</p>
+        <div className="mt-8 md:mt-12">
+          <CampMemories />
+        </div>
+      </section>
 
       {/* Co je v ceně — velký jezdící pás */}
       <section className="pb-20 md:pb-32">

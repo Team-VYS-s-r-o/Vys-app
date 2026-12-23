@@ -92,7 +92,8 @@ na Přehledu rodiče u dítěte a nahoře na úvodu účastníka, všechny v Dě
 u účastníka v „Zakoupeno". Tábor má stejný podepsaný QR jako workshop (do té doby jen nakreslený
 vzorek, který trenér nenačetl). Termín, místo a „co s sebou" se berou z produktu
 (`lib/camp-ticket.ts`, `hooks/use-camp-products.ts`): `event_date`, jinak `primary_meta`.
-Potvrzovací e-mail k táboru QR zatím nemá, workshop ano.
+Potvrzovací e-mail k táboru QR schválně nemá (kód se v appce odemkne až po doplnění dokumentů), workshop ano;
+e-mail místo toho vypíše, co rodič ještě doplní (`pendingAfterPaymentDocuments`), a pošle ho pro vstupenku do appky.
 Dokumenty workshopu mají vlastní šablony (`document_templates`: „Podmínky a storno workshopu",
 „GDPR – workshop" se souhlasem pro kanály hosta). Starší buildy appky u workshopu ukazují jen
 „Mám zájem" → `POST /api/workshop-interests` jim pošle zprávu, kde vstupenku koupit.
@@ -181,6 +182,10 @@ Next.js 15.5, React 19, App Router, Tailwind, framer-motion, Leaflet.
 `/nastaveni-hesla`. Dál `/rodic`, `/admin`, `/checkout/*` a `/app/*` (přesměrování na appku).
 
 - **Nákupy tu nejsou** — rodiče kupují v appce. Checkout routy jsou legacy.
+- **`/tabory`:** turnusy se berou z publikovaných produktů typu `Tábor` (`CampOffer` → `PublicCampCatalog` → `CampPublicCard`:
+  název, termín, čas, věk, „V ceně", „Co s sebou", jak je to s přihláškou; tlačítko vede do appky). Bez turnusu se ukáže
+  „Turnusy na léto připravujeme". Sekce „Takhle to u nás vypadá" (`CampMemories`) = krátké němé video a fotky z minulých táborů
+  v `public/tabory/` (video se začne stahovat až při dojetí k němu).
 - Vercel projekt **`vys-web`**, **auto-deploy z GitHubu NEJEDE** → nasazovat ručně z kořene repa.
 
 ### 2.3 `supabase/`
@@ -867,6 +872,20 @@ git -c credential.helper= -c "http.https://github.com/.extraheader=Authorization
 - **Admin:** u existujícího produktu karta `ProductDocumentSlotsCard`; při zakládání oddíl „Dokumenty" (`NewProductDocumentsField` v `product-document-slots-card.tsx`) — koncepty se zapíšou hned po vytvoření produktu (`persistProductDocumentDrafts`), protože dřív produkt nemá id. Jde přidat dokument z knihovny (elektronický i souborový) nebo nahrát vlastní soubor.
 - **Dokumenty visí na základním produktu.** Varianta kroužku `-15` a další turnusy tábora (`-t2`… → `-t1`) je sdílejí: appka `documentSlotProductIds()` v `hooks/use-document-slots.ts`, server stejnojmenná funkce (brána před platbou `assertRequiredDocumentsSigned` i `POST /api/course-documents/sign`). **Appka to umí až od buildu 1.0.13 (iOS 47 / Android 41)** — starší verze u varianty `-15` dokument produktu neukážou.
 - Server před platbou vynucuje jen povinné **elektronické** dokumenty; povinné nahrání souboru hlídá brána v appce (`purchase-doc-gate.tsx`).
+- **„Povinné až po zaplacení" (od 23. 12. 2026):** `document_slots.required_after_payment` (s `required = false`). Platbu neblokuje
+  (server `assertRequiredDocumentsSigned` ho nevidí), ale po zaplacení ho appka bere jako povinný: `useDocumentSlots` má `phase`
+  — `'before'` (brána před platbou) takové sloty vynechá a jen je vyjmenuje v šedém řádku „Po zaplacení ještě doplníš: …",
+  `'after'` (výchozí: karta dítěte, vstupenka, okno po platbě) je počítá mezi povinné. Hned po platbě se v Platbách otevře okno
+  „Zaplaceno. Ještě dokumenty" (`PurchaseDocGate` s `justPaid`), jde zavřít a doplnit později. Admin: tři volby u dokumentu
+  „Před platbou / Po zaplacení / Nepovinné" (`product-document-slots-card.tsx`). Migrace `20261223100000_…`.
+  **Past:** appky do verze 1.0.15 sloupec neznají — takový dokument berou jako nepovinný před platbou i po ní (web hned, telefony od 1.0.16).
+- **Tábory Team VYS (od 23. 12. 2026):** výchozí sloty typu `Tábor` jsou tři — „Přihláška na tábor" (elektronická, před platbou;
+  smluvní podmínky, storno, závazek zdravého dítěte, GDPR), „Zdravotní dotazník" (elektronický, po zaplacení; klíče `allergies`,
+  `health_limits`, `medication`, `emergency_phone` se přes `syncHealthFromSignedDocument` propíšou k dítěti) a „Prohlášení
+  k odchodu dítěte a lékům" (PDF ke stažení, rodič nahraje podepsané; po zaplacení). Posudek lékaře ani bezinfekčnost se nechtějí:
+  pětidenní příměstský tábor není zotavovací akce (§ 8 zákona 258/2000 Sb.), jen „jiná podobná akce pro děti" (§ 12); šestý den nepřidávat.
+- **Předvyplnění:** nový elektronický dokument si vezme textové hodnoty z posledních podepsaných dokumentů dítěte (`signedPrefill`
+  v `document-slots-checklist.tsx`, bez souhlasů) a přes ně údaje z profilu dítěte a rodiče (`accountPrefill`).
 
 ## SMS leadům z reklam (od 23. 11. 2026)
 

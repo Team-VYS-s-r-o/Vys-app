@@ -585,6 +585,15 @@ function normalizeActivityType(value) {
   return null;
 }
 
+// Typ aktivity bez diakritiky a velikosti písmen („Tábor" i „Tabor" → „tabor"). normalizeActivityType zná jen kroužek a workshop.
+function activityTypeKey(value) {
+  return String(value || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
+}
+
+function isCampType(value) {
+  return activityTypeKey(value).includes('tabor');
+}
+
 function normalizeDiscountCode(code) {
   return String(code || '').trim().toUpperCase().replace(/\s+/g, '');
 }
@@ -1305,6 +1314,40 @@ function brandEmailHtml({ heading, intro, rows = [], extraHtml = '', outro = 'D�
   </div></body></html>`;
 }
 
+// Dokumenty, které rodič k nákupu doplní až po zaplacení (document_slots.required_after_payment)
+// a u tohohle dítěte ještě chybí. Potvrzení platby na ně upozorní, jinak by o nich věděl jen z aplikace.
+async function pendingAfterPaymentDocuments(purchase) {
+  try {
+    const slotProductIds = documentSlotProductIds(purchase.product_id);
+    const activityType = activityTypeKey(purchase.type);
+    const { data: slots, error } = await supabase
+      .from('document_slots')
+      .select('id,label,product_id,activity_type,sort_order')
+      .eq('org_id', purchase.org_id || VYS_ORG_ID)
+      .eq('active', true)
+      .eq('required_after_payment', true)
+      .order('sort_order', { ascending: true });
+    if (error) throw error;
+    const wanted = (slots || []).filter((slot) =>
+      activityTypeKey(slot.activity_type) === activityType
+      && (!slot.product_id || slotProductIds.includes(slot.product_id)));
+    if (wanted.length === 0) return [];
+    const { data: docs, error: docsError } = await supabase
+      .from('course_documents')
+      .select('slot_id')
+      .eq('participant_id', purchase.participant_id)
+      .in('product_id', slotProductIds)
+      .eq('status', 'signed')
+      .is('superseded_by', null);
+    if (docsError) throw docsError;
+    const signed = new Set((docs || []).map((doc) => doc.slot_id).filter(Boolean));
+    return wanted.filter((slot) => !signed.has(slot.id)).map((slot) => String(slot.label || '').trim()).filter(Boolean);
+  } catch (error) {
+    console.error(`After-payment documents lookup failed for ${purchase.id}:`, error);
+    return [];
+  }
+}
+
 async function sendPaymentConfirmationEmail(purchase, fallbackEmail) {
   const to = await profileReceiptEmail(purchase.parent_profile_id, fallbackEmail);
   if (!to) return;
@@ -1317,9 +1360,23 @@ async function sendPaymentConfirmationEmail(purchase, fallbackEmail) {
 
   const brand = await emailBrandForOrg(purchase.org_id);
   const isWorkshop = normalizeActivityType(purchase.type) === 'Workshop';
+  const isCamp = isCampType(purchase.type);
   const subject = isWorkshop
     ? `Vstupenka na workshop — ${purchase.title}`
     : `Potvrzení platby ${brand.shortName} - ${purchase.title}`;
+  // Co rodiči ještě zbývá: dokumenty po zaplacení a u tábora kde najde vstupenku.
+  const pendingDocuments = await pendingAfterPaymentDocuments(purchase);
+  const nextSteps = [
+    pendingDocuments.length > 0
+      ? `V aplikaci ještě doplňte: ${pendingDocuments.join(', ')}. Najdete je u dítěte v sekci Děti, svítí tam jako chybějící.`
+      : null,
+    isCamp
+      ? `Vstupenku s QR kódem najdete v aplikaci u dítěte${pendingDocuments.length > 0 ? ', zobrazí se po doplnění dokumentů' : ''}. První den tábora ji ukažte trenérovi.`
+      : null,
+  ].filter(Boolean);
+  const nextStepsHtml = nextSteps.length > 0
+    ? `<div style="margin:4px 0 16px;padding:16px 18px;border-radius:14px;background:#F6F3FF;border:1px solid rgba(124,58,237,0.18)"><p style="margin:0 0 8px;font-size:15px;font-weight:800;color:#140E26">Co ještě zbývá</p>${nextSteps.map((step) => `<p style="margin:0 0 6px;font-size:14px;line-height:1.55;color:#3F3A52">${escapeHtml(step)}</p>`).join('')}</div>`
+    : '';
   const lines = [
     'Dobrý den,',
     '',
@@ -1331,6 +1388,7 @@ async function sendPaymentConfirmationEmail(purchase, fallbackEmail) {
     `Místo: ${purchase.place}`,
     purchase.event_date ? `Termín: ${purchase.event_date}` : null,
     ...(isWorkshop ? ['', `Vstupenka s QR kódem: ${ticketUrl(purchase.id)}`, 'QR kód z přílohy ukažte u vstupu — po načtení zobrazí jméno, datum narození, stav platby i podepsané dokumenty.'] : []),
+    ...(nextSteps.length > 0 ? ['', 'Co ještě zbývá:', ...nextSteps] : []),
     '',
     `Děkujeme, ${brand.name}`,
   ].filter(Boolean);
@@ -1364,7 +1422,7 @@ async function sendPaymentConfirmationEmail(purchase, fallbackEmail) {
         ['Místo', purchase.place],
         purchase.event_date ? ['Termín', purchase.event_date] : null,
       ],
-      extraHtml: ticketHtml,
+      extraHtml: `${ticketHtml}${nextStepsHtml}`,
     }),
   });
 }
@@ -1625,9 +1683,11 @@ function lastDayInText(value) {
 // u workshopu ukládá jen do primary_meta; event_date a expires_at nechává prázdné.
 function purchaseTerm(product) {
   const isWorkshop = isWorkshopProduct(product);
+  // Tábor založený v adminu má termín („1. turnus · 13. 7. – 17. 7. 2027") taky jen v primary_meta.
+  const fromMeta = isWorkshop || (isCampType(product.type) && /\d{1,2}\.\s*\d{1,2}\./.test(String(product.primary_meta || '')));
   return {
-    event_date: product.event_date || (isWorkshop ? product.primary_meta : '') || '',
-    expires_at: product.expires_at || (isWorkshop ? lastDayInText(product.event_date || product.primary_meta) : '') || '',
+    event_date: product.event_date || (fromMeta ? product.primary_meta : '') || '',
+    expires_at: product.expires_at || (fromMeta ? lastDayInText(product.event_date || product.primary_meta) : '') || '',
   };
 }
 
@@ -3468,6 +3528,7 @@ app.get('/api/camps', asyncRoute(async (_request, response) => {
     .select('id,type,title,city,place,venue,price,price_label,primary_meta,secondary_meta,description,important_info,capacity_total,capacity_current,coach_ids,badge,event_date,expires_at')
     .eq('type', 'Tábor')
     .eq('org_id', VYS_ORG_ID)
+    .eq('is_published', true)
     .order('created_at', { ascending: true });
 
   if (error) throw error;
@@ -9050,6 +9111,8 @@ function documentSlotFromRow(row) {
     templatePath: row.template_path ?? null,
     templateFilename: row.template_filename ?? null,
     required: row.required,
+    // Povinný, ale doplňuje se až po zaplacení (platbu neblokuje, pak v aplikaci svítí jako chybějící).
+    requiredAfterPayment: row.required_after_payment === true,
     sortOrder: row.sort_order,
     active: row.active,
     updatedAt: row.updated_at,
@@ -9102,7 +9165,9 @@ app.post('/api/admin/document-slots', asyncRoute(async (request, response) => {
   if (templateKind && !DOCUMENT_SLOT_TEMPLATE_KINDS.includes(templateKind)) {
     throw httpError('Neplatná elektronická šablona.', 400);
   }
-  const required = request.body.required === undefined ? true : Boolean(request.body.required);
+  // „Po zaplacení" a „před platbou" se vylučují: dokument po zaplacení platbu blokovat nesmí.
+  const requiredAfterPayment = request.body.requiredAfterPayment === true;
+  const required = requiredAfterPayment ? false : (request.body.required === undefined ? true : Boolean(request.body.required));
   const sortOrder = Number.isFinite(Number(request.body.sortOrder)) ? Number(request.body.sortOrder) : 0;
   const productId = optionalString(request.body.productId);
   const templatePath = optionalString(request.body.templatePath);
@@ -9123,6 +9188,7 @@ app.post('/api/admin/document-slots', asyncRoute(async (request, response) => {
       template_path: templatePath,
       template_filename: templateFilename,
       required,
+      required_after_payment: requiredAfterPayment,
       sort_order: sortOrder,
       active: true,
     })
@@ -9161,6 +9227,12 @@ app.patch('/api/admin/document-slots/:id', asyncRoute(async (request, response) 
     patch.template_kind = templateKind;
   }
   if (request.body.required !== undefined) patch.required = Boolean(request.body.required);
+  if (request.body.requiredAfterPayment !== undefined) {
+    patch.required_after_payment = request.body.requiredAfterPayment === true;
+    if (patch.required_after_payment) patch.required = false;
+  } else if (patch.required === true) {
+    patch.required_after_payment = false;
+  }
   if (request.body.sortOrder !== undefined && Number.isFinite(Number(request.body.sortOrder))) patch.sort_order = Number(request.body.sortOrder);
   if (request.body.active !== undefined) patch.active = Boolean(request.body.active);
   if (request.body.productId !== undefined) patch.product_id = optionalString(request.body.productId);
@@ -16570,7 +16642,7 @@ APLIKACE PRO RODIČE:
 - Oznámení z klubu chodí do centra oznámení v aplikaci a push notifikací.
 
 TÁBORY:
-- Příměstské tábory o prázdninách v turnusech. Rezervace, platba i dokumenty (posudek od lékaře, bezinfekčnost) se řeší v aplikaci — dokumenty jdou podepsat elektronicky nebo nahrát. Termíny a ceny: AKTUÁLNÍ NABÍDKA níže a teamvys.cz/tabory.
+- Příměstské tábory o prázdninách v turnusech (pondělí až pátek, bez noclehu). Rezervace, platba i dokumenty se řeší v aplikaci: před platbou rodič podepíše jen přihlášku (údaje dítěte se předvyplní), po zaplacení v aplikaci doplní zdravotní dotazník a nahraje podepsané prohlášení k odchodu dítěte a lékům. Posudek od lékaře ani potvrzení o bezinfekčnosti nechceme. Termíny a ceny: AKTUÁLNÍ NABÍDKA níže a teamvys.cz/tabory.
 
 WORKSHOPY:
 - Jednorázové akce s QR vstupenkou (přijde e-mailem po zaplacení v aplikaci), vhodné i pro starší 16 let. teamvys.cz/workshopy.

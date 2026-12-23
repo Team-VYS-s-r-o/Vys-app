@@ -500,7 +500,7 @@ export const parentProducts: ParentProduct[] = [
       gallery: camp.place === 'Vyškov' ? ['/courses/nadrazka_ZS-Nadrazka-Foto3.webp', '/courses/nadrazka_ZS-Nadrazka-Foto1.webp', '/courses/nadrazka_ZS-Nadrazka-Foto2.webp'] : ['/courses/brandys_BR4.webp', '/courses/brandys_BR5.webp', '/courses/brandys_BR6.webp'],
       importantInfo: [
         { label: 'Turnus', value: `${term.label} · ${term.dates}` },
-        { label: 'Dokumenty', value: 'GDPR, souhlas, anamnéza, bezinfekčnost, vyzvedávání a věci s sebou' },
+        { label: 'Dokumenty', value: 'Před platbou přihláška; po zaplacení zdravotní dotazník a prohlášení k odchodu dítěte a lékům' },
         { label: 'Nástup', value: '1. den nahlaste jméno u vstupu — trenér zkontroluje přihlášku v systému' },
         { label: 'V ceně', value: 'jídlo, pitný režim a táborové tričko' },
       ],
@@ -705,7 +705,7 @@ export const adminCoachAccessRequests: AdminCoachAccessRequest[] = [
 export const adminProductTemplates: AdminProductTemplate[] = [
   { type: 'Krouzek', title: 'Novy krouzek / permanentka', description: 'Pravidelny tydenni krouzek s NFC permanentkou a kapacitou skupiny.', defaults: [{ label: 'Kapacita', value: '25 deti' }, { label: 'Vstupy', value: '10 nebo 15' }, { label: 'Dokumenty', value: 'GDPR, souhlas, zdravi' }], checklist: ['Mesto a telocvicna', 'Den a cas', 'Trener', 'Cena', 'Kapacita'] },
   { type: 'Workshop', title: 'Jednorazovy workshop', description: 'Workshop s QR ticketem, mistem a platnosti ticketu.', defaults: [{ label: 'Kapacita', value: '40 ucastniku' }, { label: 'Ticket', value: 'QR po zaplaceni' }, { label: 'Platnost', value: 'Do dne po akci' }], checklist: ['Datum a cas', 'Misto', 'Cena', 'Platnost QR', 'Seznam triku'] },
-  { type: 'Tabor', title: 'Primestsky tabor', description: 'Taborovy turnus s dokumenty, anamnezou a prezencni listinou pro prvni den.', defaults: [{ label: 'Kapacita', value: '30 deti' }, { label: 'Dokumenty', value: 'GDPR, anamneza, bezinfekcnost' }, { label: 'Strava', value: 'Svaciny, obed, pitny rezim' }], checklist: ['Terminy', 'Adresa', 'Vek', 'Cena', 'Strava', 'Treneri'] },
+  { type: 'Tabor', title: 'Primestsky tabor', description: 'Taborovy turnus s dokumenty, anamnezou a prezencni listinou pro prvni den.', defaults: [{ label: 'Kapacita', value: '30 deti' }, { label: 'Dokumenty', value: 'Prihlaska, zdravotni dotaznik, prohlaseni k odchodu' }, { label: 'Strava', value: 'Svaciny, obed, pitny rezim' }], checklist: ['Terminy', 'Adresa', 'Vek', 'Cena', 'Strava', 'Treneri'] },
 ];
 
 export const adminAttendanceAdjustments = [

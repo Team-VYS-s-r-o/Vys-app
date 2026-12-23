@@ -440,14 +440,8 @@ export function PublicCampCatalog() {
   const camps = publicProductsByType(products, 'Tabor');
 
   return (
-    <section className="w-full py-6 md:py-10">
-      <Reveal>
-        <div className="max-w-[760px]">
-          <p className="text-xs font-black uppercase text-brand-cyan">Aktuální turnusy</p>
-          <h2 className="mt-2 text-2xl font-black text-brand-ink md:text-4xl">Vyber místo a rezervuj dítěti místo</h2>
-        </div>
-      </Reveal>
-
+    <section className="w-full py-2 md:py-4">
+      {/* Nadpis „Vyber si turnus" má stránka nad světlým panelem, druhý sem nepatří. */}
       <CatalogState loading={loading} error={error} empty={!loading && camps.length === 0} emptyTitle="Žádné tábory nejsou aktuálně vypsané" emptyText="Turnusy se zobrazují až z publikovaných produktů v administraci." />
 
       {camps.length > 1 ? (
@@ -465,7 +459,8 @@ export function PublicCampCatalog() {
       {camps.length > 0 ? (
         <CardRow align="start">
           {camps.map((camp) => (
-            <div key={camp.id} className="w-[92%] shrink-0 snap-center [scroll-snap-stop:always] sm:w-[70%] lg:w-[55%]">
+            // Jediný turnus stojí uprostřed přes celou šířku telefonu; víc turnusů se posouvá do strany.
+            <div key={camp.id} className={camps.length === 1 ? 'mx-auto w-full shrink-0 sm:w-[78%] lg:w-[58%]' : 'w-[92%] shrink-0 snap-center [scroll-snap-stop:always] sm:w-[70%] lg:w-[55%]'}>
               <CampPublicCard product={camp} coaches={coachesForIds(camp.coachIds ?? [])} />
             </div>
           ))}
@@ -871,11 +866,17 @@ function CardMoreInfo({ children, className = '' }: { children: React.ReactNode;
 
 function CampPublicCard({ product, coaches = [] }: { product: ParentProduct; coaches?: PublicCoachSummary[] }) {
   const hasImage = Boolean(product.heroImage);
+  const age = product.ageFrom && product.ageTo ? `${product.ageFrom}–${product.ageTo} let` : null;
+  // Denní čas („Pondělí až pátek, 8:00–16:00"). Starší tábory mají v tom poli jen popisek bez času.
+  // Spojovník drží „8:00–16:00" pohromadě, ať se čas nerozlomí na dva řádky.
+  const dailyTime = /\d{1,2}[:.]\d{2}/.test(product.secondaryMeta ?? '') ? product.secondaryMeta.replace(/(\d)\s*[–-]\s*(\d)/g, '$1\u2060–\u2060$2') : null;
+  const included = (product.includedItems ?? []).filter(Boolean);
+  const bring = (product.bringItems ?? []).filter(Boolean);
   return (
     <article className="group h-full overflow-hidden rounded-[30px] border border-brand-purple/12 bg-white shadow-brand transition-all duration-300 hover:-translate-y-1 hover:shadow-brand-float">
       <div className={`relative h-56 overflow-hidden ${hasImage ? '' : 'bg-[radial-gradient(ellipse_at_top_left,#a855f7_0%,#7c3aed_45%,#5b21b6_100%)]'}`}>
         {hasImage ? (
-          <ProductImage src={product.heroImage} alt={product.venue} className="h-full w-full object-cover transition-transform duration-500 group-hover:scale-105" />
+          <ProductImage src={product.heroImage} alt={product.title} className="h-full w-full object-cover transition-transform duration-500 group-hover:scale-105" />
         ) : (
           <div aria-hidden className="absolute inset-0 diagonal-rails opacity-[0.07]" />
         )}
@@ -885,7 +886,7 @@ function CampPublicCard({ product, coaches = [] }: { product: ParentProduct; coa
           {product.primaryMeta}
         </span>
         <div className="absolute bottom-4 left-4 pr-4">
-          <h3 className="text-2xl font-black text-white drop-shadow-sm">{product.venue}</h3>
+          <h3 className="text-balance text-2xl font-black text-white drop-shadow-sm">{product.title || product.venue}</h3>
           <p className="mt-0.5 text-sm font-bold text-white/80">{product.place}</p>
         </div>
       </div>
@@ -901,10 +902,26 @@ function CampPublicCard({ product, coaches = [] }: { product: ParentProduct; coa
           </div>
         </div>
         <CourseCapacityMeter current={product.capacityCurrent} total={product.capacityTotal} />
+        {dailyTime || age ? (
+          <div className="mt-4 grid gap-2 sm:grid-cols-2">
+            {dailyTime ? <Stat icon={<Clock size={16} />} label="Kdy" value={dailyTime} /> : null}
+            {age ? <Stat icon={<Users size={16} />} label="Pro koho" value={age} /> : null}
+          </div>
+        ) : null}
         <CardMoreInfo className="mt-5">
+          {product.description ? (
+            <div className="mt-4 rounded-[20px] bg-brand-paper p-4">
+              <p className="text-xs font-black uppercase text-slate-500">O táboře</p>
+              <p className="mt-2 text-sm font-bold leading-6 text-brand-ink-soft">{product.description}</p>
+            </div>
+          ) : null}
+          {included.length > 0 ? <CampList title="V ceně" items={included} /> : null}
+          {bring.length > 0 ? <CampList title="Co s sebou" items={bring} /> : null}
           <div className="mt-4 rounded-[20px] bg-brand-paper p-4">
-            <p className="text-xs font-black uppercase text-slate-500">O táboře</p>
-            <p className="mt-2 text-sm font-bold leading-6 text-brand-ink-soft">{product.description}</p>
+            <p className="text-xs font-black uppercase text-slate-500">Přihláška a dokumenty</p>
+            <p className="mt-2 text-sm font-bold leading-6 text-brand-ink-soft">
+              Všechno vyřídíš v aplikaci. Před platbou podepíšeš jen přihlášku, údaje dítěte jsou předvyplněné. Zdravotní dotazník a prohlášení k odchodu dítěte doplníš po zaplacení.
+            </p>
           </div>
           {product.trainingFocus.length > 0 ? (
             <div className="mt-4">
@@ -926,11 +943,29 @@ function CampPublicCard({ product, coaches = [] }: { product: ParentProduct; coa
           ) : null}
         </CardMoreInfo>
         <Link href="/aplikace" className="mt-5 inline-flex w-full items-center justify-center gap-2 rounded-brand bg-gradient-brand px-6 py-4 text-sm font-black text-white shadow-brand-soft transition-transform hover:-translate-y-0.5">
-          Stáhnout aplikaci
+          Přihlásit dítě v aplikaci
           <ArrowRight size={18} />
         </Link>
+        <p className="mt-3 text-center text-xs font-bold leading-5 text-brand-ink-soft">Přihláška i platba kartou jsou v aplikaci Team VYS.</p>
       </div>
     </article>
+  );
+}
+
+/** Seznam s fajfkami v kartě tábora (v ceně, co s sebou). */
+function CampList({ title, items }: { title: string; items: string[] }) {
+  return (
+    <div className="mt-4">
+      <p className="text-xs font-black uppercase text-slate-500">{title}</p>
+      <ul className="mt-2.5 grid gap-2">
+        {items.map((item) => (
+          <li key={item} className="flex items-start gap-2 text-sm font-bold leading-6 text-brand-ink">
+            <CheckCircle2 size={17} className="mt-0.5 shrink-0 text-brand-purple" />
+            {item}
+          </li>
+        ))}
+      </ul>
+    </div>
   );
 }
 

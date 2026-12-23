@@ -144,7 +144,7 @@ const KNOWLEDGE: KnowledgeEntry[] = [
     keywords: ['tabor', 'tabory', 'primestsky', 'turnus', 'prazdniny', 'leto', 'letni'],
     answer: [
       'Příměstské tábory jedou o prázdninách v turnusech — celodenní program plný parkouru, her a výletů.',
-      'Turnus vybereš a zaplatíš v aplikaci, tam pak nahraješ i potřebné dokumenty (posudek, bezinfekčnost).',
+      'Turnus vybereš a zaplatíš v aplikaci. Před platbou podepíšeš jen přihlášku, po zaplacení tam doplníš zdravotní dotazník a prohlášení k odchodu dítěte. Posudek od lékaře ani bezinfekčnost nechceme.',
     ],
     links: [
       { href: '/tabory', label: 'Termíny táborů' },

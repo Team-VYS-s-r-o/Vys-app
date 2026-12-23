@@ -2,6 +2,7 @@
 
 import { motion, useReducedMotion } from 'framer-motion';
 import { ArrowRight, Star } from 'lucide-react';
+import Image from 'next/image';
 import Link from 'next/link';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 
@@ -67,6 +68,64 @@ export function CampOffer() {
         </div>
       </motion.div>
     </section>
+  );
+}
+
+/* ---------- záběry z minulých táborů ---------- */
+
+const CAMP_PHOTOS = [
+  { src: '/tabory/tabor-trampoliny.jpg', alt: 'Kluk skáče na trampolíně při táborovém výletu' },
+  { src: '/tabory/tabor-airtrack.jpg', alt: 'Děti trénují na airtracku na písku' },
+  { src: '/tabory/tabor-rovnovaha.jpg', alt: 'Kluk balancuje na zábradlí na příměstském táboře Team VYS' },
+  { src: '/tabory/tabor-salto.jpg', alt: 'Salto na trampolíně při táborovém výletu' },
+  { src: '/tabory/tabor-hra-u-stolu.jpg', alt: 'Děti hrají hru s kelímky u stolu' },
+  { src: '/tabory/tabor-hriste-shora.jpg', alt: 'Děti na pískovém hřišti s airtrackem, pohled shora' },
+];
+
+/** Krátké video a fotky z minulých táborů. Na telefonu se posouvá do strany, na počítači je to mřížka s velkým videem. */
+export function CampMemories() {
+  const reduced = useReducedMotion();
+  const videoRef = useRef<HTMLVideoElement>(null);
+
+  // Video se začne stahovat a hrát, až když k němu návštěvník dojede; mimo obrazovku stojí.
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video || reduced) return undefined;
+    const observer = new IntersectionObserver(
+      ([entry]) => {
+        if (entry.isIntersecting) video.play().catch(() => {});
+        else video.pause();
+      },
+      { threshold: 0.35 },
+    );
+    observer.observe(video);
+    return () => observer.disconnect();
+  }, [reduced]);
+
+  const tile = 'relative aspect-[9/16] w-[62vw] max-w-[280px] shrink-0 snap-center overflow-hidden rounded-[24px] bg-white/5 md:w-auto md:max-w-none';
+
+  return (
+    <div className="-mx-5 flex snap-x snap-mandatory gap-3 overflow-x-auto px-5 pb-2 [scrollbar-width:none] md:mx-auto md:grid md:max-w-5xl md:grid-cols-5 md:gap-4 md:overflow-visible md:px-0 md:pb-0 [&::-webkit-scrollbar]:hidden">
+      <div className={`${tile} md:col-span-2 md:row-span-2 md:aspect-auto md:h-full`}>
+        <video
+          ref={videoRef}
+          src="/tabory/minule-tabory.mp4"
+          poster="/tabory/minule-tabory-poster.jpg"
+          aria-label="Krátké video z příměstského tábora Team VYS: hry na louce, balancování a záběry areálu shora"
+          muted
+          loop
+          playsInline
+          controls={Boolean(reduced)}
+          preload="none"
+          className="h-full w-full object-cover"
+        />
+      </div>
+      {CAMP_PHOTOS.map((photo) => (
+        <div key={photo.src} className={tile}>
+          <Image src={photo.src} alt={photo.alt} fill sizes="(max-width: 767px) 62vw, 200px" className="object-cover" />
+        </div>
+      ))}
+    </div>
   );
 }
 

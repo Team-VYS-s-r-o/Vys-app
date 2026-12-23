@@ -257,7 +257,7 @@ export function useAdminCreatedProducts(scope: ProductScope = 'public') {
             badge: 'Táborový turnus',
             importantInfo: [
               { label: 'Turnus', value: `${label} \u00b7 ${dateRange}` },
-              { label: 'Dokumenty', value: 'GDPR, souhlas, anamnéza, bezinfekčnost, vyzvedávání a věci s sebou' },
+              { label: 'Dokumenty', value: 'Před platbou přihláška; po zaplacení zdravotní dotazník a prohlášení k odchodu dítěte a lékům' },
               { label: 'Nástup', value: '1. den nahlaste jméno u vstupu — trenér zkontroluje přihlášku v systému' },
               { label: 'V ceně', value: 'jídlo, pitný režim a táborové tričko' },
             ],
@@ -561,7 +561,7 @@ function importantInfoFor(type: ActivityType, primaryMeta: string, capacityCurre
   if (type === 'Tabor') {
     return [
       { label: 'Termín', value: primaryMeta },
-      { label: 'Dokumenty', value: 'GDPR, souhlas, anamnéza, bezinfekčnost a vyzvedávání' },
+      { label: 'Dokumenty', value: 'Před platbou přihláška; po zaplacení zdravotní dotazník a prohlášení k odchodu dítěte a lékům' },
       { label: 'Kapacita', value: `${capacityCurrent}/${capacityTotal} dětí aktuálně přihlášeno` },
     ];
   }
