@@ -182,10 +182,15 @@ Next.js 15.5, React 19, App Router, Tailwind, framer-motion, Leaflet.
 `/nastaveni-hesla`. Dál `/rodic`, `/admin`, `/checkout/*` a `/app/*` (přesměrování na appku).
 
 - **Nákupy tu nejsou** — rodiče kupují v appce. Checkout routy jsou legacy.
-- **`/tabory`:** turnusy se berou z publikovaných produktů typu `Tábor` (`CampOffer` → `PublicCampCatalog` → `CampPublicCard`:
-  název, termín, čas, věk, „V ceně", „Co s sebou", jak je to s přihláškou; tlačítko vede do appky). Bez turnusu se ukáže
-  „Turnusy na léto připravujeme". Sekce „Takhle to u nás vypadá" (`CampMemories`) = krátké němé video a fotky z minulých táborů
-  v `public/tabory/` (video se začne stahovat až při dojetí k němu).
+- **`/tabory`** (přestavěno 24. 12. 2026): sekce jsou v `camp-sections.tsx`, karta turnusu v `camp-turnus.tsx`.
+  Turnusy se berou z publikovaných produktů typu `Tábor` a skládají se **podle místa** (město + škola): jedna karta = jedno
+  místo, nahoře fotka města a výřez mapy se školou, pod tím řádek pro každý termín (datum, cena, volná místa jednou větou,
+  tlačítko do appky) a rozklikávací podrobnosti („V ceně", „Co s sebou", dokumenty, další údaje z `important_info`).
+  Jedno místo = karta přes celou šířku, víc míst stojí od 1280 px po dvou. Fotka produktu (`hero_image`) se na webu
+  u táborů nepoužívá; fotky měst jsou v `public/mesta/` a v `CITY_VISUALS`, zdroje a licence v `teamvys.cz/zdroje-fotek-mest.md`.
+  Mapa je složená přímo z dlaždic OSM (bez Leafletu, nejde posouvat). Bez turnusu se ukáže „Turnusy na léto připravujeme".
+  Z táborů je na stránce jen video v úvodu (`public/tabory/minule-tabory.mp4`), fotky ne. „Den na táboře" se rozklikává
+  po částech dne (texty v `shared/content.ts` → `campSchedule.details`).
 - Vercel projekt **`vys-web`**, **auto-deploy z GitHubu NEJEDE** → nasazovat ručně z kořene repa.
 
 ### 2.3 `supabase/`

@@ -1,6 +1,4 @@
-import { CampDay, CampDifferences, CampIncluded, CampMemories, CampOffer } from '@/components/camp-sections';
-import { PageHero } from '@/components/page-hero';
-import { SubpageCta } from '@/components/subpage-cta';
+import { CampCta, CampDay, CampDifferences, CampHero, CampIncluded, CampOffer } from '@/components/camp-sections';
 
 export const metadata = {
   title: 'Příměstské parkour tábory pro děti',
@@ -21,42 +19,28 @@ export const metadata = {
 export default function CampsPage() {
   return (
     <div className="bg-[#0B0B10] text-white">
-      <PageHero
-        eyebrow="Příměstské tábory"
-        title="Parkour tábor plný pohybu, her a výzev"
-        accent="her a výzev"
-      />
+      {/* Nadpis a video z minulého tábora */}
+      <CampHero />
 
-      {/* Turnusy, nebo „připravujeme" */}
+      {/* Karta pro každé místo s termíny, nebo „připravujeme" */}
       <CampOffer />
-
-      {/* Záběry z minulých táborů */}
-      <section className="section-shell pb-20 md:pb-32">
-        <h2 className="text-3xl font-black tracking-tight text-white md:text-6xl">Takhle to u nás vypadá</h2>
-        <p className="mt-3 max-w-xl text-base font-medium leading-7 text-white/65 md:text-lg">Záběry z našich minulých táborů.</p>
-        <div className="mt-8 md:mt-12">
-          <CampMemories />
-        </div>
-      </section>
 
       {/* Co je v ceně — velký jezdící pás */}
       <section className="pb-20 md:pb-32">
         <div className="section-shell">
           <h2 className="text-3xl font-black tracking-tight text-white md:text-6xl">V ceně je všechno</h2>
-          <p className="mt-3 max-w-xl text-base font-medium leading-7 text-white/65 md:text-lg">Žádné příplatky na místě.</p>
+          <p className="mt-3 max-w-xl text-base font-medium leading-7 text-white/70 md:text-lg">Žádné příplatky na místě.</p>
         </div>
         <div className="mt-10 md:mt-14">
           <CampIncluded />
         </div>
       </section>
 
-      {/* Den na táboře */}
+      {/* Den na táboře — každou část dne jde rozkliknout */}
       <section className="section-shell pb-20 md:pb-32">
-        <div className="mx-auto max-w-3xl text-center">
-          <h2 className="text-balance text-3xl font-black leading-[1.02] tracking-tight text-white md:text-6xl">Den na táboře</h2>
-          <p className="mx-auto mt-4 max-w-xl text-base font-medium leading-7 text-white/65 md:text-lg">Ráno dítě přivedeš, odpoledne si ho vyzvedneš.</p>
-        </div>
-        <div className="mt-12 md:mt-16">
+        <h2 className="text-3xl font-black tracking-tight text-white md:text-6xl">Den na táboře</h2>
+        <p className="mt-3 max-w-xl text-base font-medium leading-7 text-white/70 md:text-lg">Ráno dítě přivedeš, odpoledne si ho vyzvedneš. Klepni na část dne a uvidíš, co se v ní děje.</p>
+        <div className="mt-10 md:mt-14">
           <CampDay />
         </div>
       </section>
@@ -64,19 +48,12 @@ export default function CampsPage() {
       {/* Čím jsme jiní */}
       <section className="section-shell pb-20 md:pb-32">
         <h2 className="text-3xl font-black tracking-tight text-white md:text-6xl">Čím jsme jiní</h2>
-        <div className="mt-8 md:mt-12">
+        <div className="mt-10 md:mt-14">
           <CampDifferences />
         </div>
       </section>
 
-      <SubpageCta
-        title="Chceš vědět o táboře"
-        highlight="jako první?"
-        ctaHref="/kontakty"
-        ctaLabel="Napiš nám"
-        secondaryHref="/krouzky"
-        secondaryLabel="Zatím zkus kroužek"
-      />
+      <CampCta />
     </div>
   );
 }

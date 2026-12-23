@@ -65,10 +65,46 @@ export const campIncludes: string[] = [
 ];
 
 export const campSchedule = [
-  { time: '08:00 – 09:00', title: 'Příchod a rozcvička', text: 'Sraz, zahřátí a příprava na den.' },
-  { time: '09:00 – 12:00', title: 'Dopolední trénink', text: 'Nácvik prvků, hry a překážková dráha.' },
-  { time: '12:00 – 13:30', title: 'Oběd a polední klid', text: 'Načerpání energie a odpočinek.' },
-  { time: '13:30 – 16:00', title: 'Odpolední akce', text: 'Soutěže, venkovní aktivity a vyzvednutí.' },
+  {
+    time: '08:00 – 09:00',
+    title: 'Příchod a rozcvička',
+    text: 'Sraz, zahřátí a příprava na den.',
+    details: [
+      'V 8:00 předáš dítě trenérům přímo na místě.',
+      'Rozcvička hrou: honičky, zahřátí a první skoky.',
+      'Řekneme si, co nás ten den čeká.',
+    ],
+  },
+  {
+    time: '09:00 – 12:00',
+    title: 'Dopolední trénink',
+    text: 'Nácvik prvků, hry a překážková dráha.',
+    details: [
+      'Začínáme od bezpečných dopadů, pak přeskoky a další prvky.',
+      'Dopolední svačina: ovoce a pití.',
+      'Překážková dráha, na které si děti spojí, co se naučily.',
+    ],
+  },
+  {
+    time: '12:00 – 13:30',
+    title: 'Oběd a polední klid',
+    text: 'Načerpání energie a odpočinek.',
+    details: [
+      'Teplý oběd v restauraci.',
+      'Alergie a diety známe předem ze zdravotního dotazníku.',
+      'Po obědě klid: stolní hry a odpočinek.',
+    ],
+  },
+  {
+    time: '13:30 – 16:00',
+    title: 'Odpolední akce',
+    text: 'Soutěže, venkovní aktivity a vyzvednutí.',
+    details: [
+      'Soutěže a týmové hry, za hezkého počasí venku.',
+      'Odpolední svačina.',
+      'V 16:00 si dítě vyzvedneš. Kdo má odcházet sám, potřebuje tvoje prohlášení z aplikace.',
+    ],
+  },
 ];
 
 export const aboutText =

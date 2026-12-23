@@ -1,42 +1,134 @@
 'use client';
 
-import { motion, useReducedMotion } from 'framer-motion';
-import { ArrowRight, Star } from 'lucide-react';
-import Image from 'next/image';
+import { AnimatePresence, motion, useReducedMotion, useScroll, useTransform } from 'framer-motion';
+import { ArrowDown, ArrowRight, ChevronDown, Star } from 'lucide-react';
 import Link from 'next/link';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 
-import { PublicCampCatalog } from '@/components/public-admin-products';
+import { CampPlaceCard, CampPlaceSkeleton, groupCampsByPlace } from '@/components/camp-turnus';
+import { HeroTitle } from '@/components/page-hero';
+import { SubpageCta } from '@/components/subpage-cta';
 import { useAdminCreatedProducts } from '@/lib/admin-created-products';
 import { campSchedule } from '@shared/content';
 
 /**
- * Sekce stránky Tábory. Když není vypsaný žádný turnus, místo prázdného
- * katalogu se ukáže „připravujeme" — zbytek stránky vysvětluje, jak tábor
- * funguje, takže má smysl i mimo sezónu.
+ * Sekce stránky Tábory. Když není vypsaný žádný turnus, místo karet se ukáže
+ * „připravujeme" — zbytek stránky vysvětluje, jak tábor funguje, takže má smysl
+ * i mimo sezónu.
+ *
+ * Z táborů je na stránce jen video v úvodu. Fotky z táborů sem nepatří a kartu
+ * turnusu vede město (David 23. 12. 2026) — viz `camp-turnus.tsx`.
  */
 
 const EASE = [0.22, 1, 0.36, 1] as const;
 
-/* ---------- nabídka turnusů / připravujeme ---------- */
+function useHasCamps() {
+  const { products, loading } = useAdminCreatedProducts();
+  return { hasCamps: products.some((product) => product.type === 'Tabor'), loading };
+}
+
+/* ---------- úvod: nadpis a video ---------- */
+
+export function CampHero() {
+  const reduced = useReducedMotion();
+  const { hasCamps } = useHasCamps();
+  const sectionRef = useRef<HTMLElement | null>(null);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const { scrollYProgress } = useScroll({ target: sectionRef, offset: ['start start', 'end start'] });
+  const y = useTransform(scrollYProgress, [0, 1], [0, reduced ? 0 : 70]);
+  const opacity = useTransform(scrollYProgress, [0, 0.9], [1, reduced ? 1 : 0]);
+
+  // Video hraje jen na obrazovce; kdo má omezený pohyb, pustí si ho sám ovladačem.
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video || reduced) return undefined;
+    const observer = new IntersectionObserver(
+      ([entry]) => {
+        if (entry.isIntersecting) video.play().catch(() => {});
+        else video.pause();
+      },
+      { threshold: 0.35 },
+    );
+    observer.observe(video);
+    return () => observer.disconnect();
+  }, [reduced]);
+
+  return (
+    <section ref={sectionRef} className="relative overflow-hidden bg-[#0B0B10] pt-32 md:pt-40">
+      <div className="section-shell grid gap-10 pb-16 lg:grid-cols-[minmax(0,1fr)_auto] lg:items-end lg:gap-14 lg:pb-24">
+        <motion.div style={{ y, opacity }}>
+          <HeroTitle
+            title="Parkour tábor plný pohybu, her a výzev"
+            accent="her a výzev"
+            className="max-w-[13ch] text-balance text-[clamp(2.6rem,11.5vw,4.75rem)] font-black leading-[0.98] tracking-[-0.035em] text-white xl:text-[6rem]"
+          />
+          <motion.div
+            initial={false}
+            animate={{ opacity: hasCamps ? 1 : 0, y: hasCamps ? 0 : 8 }}
+            transition={{ duration: 0.25, ease: EASE }}
+            className="mt-9 h-14"
+            aria-hidden={!hasCamps}
+          >
+            <a
+              href="#turnusy"
+              tabIndex={hasCamps ? undefined : -1}
+              className={`group inline-flex h-14 items-center gap-2 rounded-full bg-white px-7 text-[15px] font-black text-[#0B0B10] transition-transform duration-200 hover:-translate-y-0.5 ${hasCamps ? '' : 'pointer-events-none'}`}
+            >
+              Vybrat turnus
+              <ArrowDown size={18} className="transition-transform duration-200 group-hover:translate-y-0.5" />
+            </a>
+          </motion.div>
+        </motion.div>
+
+        <motion.figure
+          initial={reduced ? false : { opacity: 0, y: 24 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.7, delay: 0.35, ease: EASE }}
+          className="w-full lg:w-[330px] xl:w-[360px]"
+        >
+          <div className="relative aspect-[4/5] overflow-hidden rounded-[28px] bg-white/5 sm:aspect-[16/10] lg:aspect-[9/16] lg:rounded-[32px]">
+            <video
+              ref={videoRef}
+              src="/tabory/minule-tabory.mp4"
+              poster="/tabory/minule-tabory-poster.jpg"
+              aria-label="Krátké video z příměstského tábora Team VYS: hry na louce, balancování a záběry areálu shora"
+              muted
+              loop
+              playsInline
+              controls={Boolean(reduced)}
+              preload="none"
+              className="h-full w-full object-cover"
+            />
+          </div>
+          <figcaption className="mt-3 text-[13px] font-semibold leading-5 text-white/70">Záběry z našeho minulého tábora.</figcaption>
+        </motion.figure>
+      </div>
+    </section>
+  );
+}
+
+/* ---------- nabídka: karta pro každé místo, nebo „připravujeme" ---------- */
 
 export function CampOffer() {
   const { products, loading } = useAdminCreatedProducts();
-  const hasCamps = products.some((product) => product.type === 'Tabor');
+  const places = useMemo(() => groupCampsByPlace(products), [products]);
 
-  if (hasCamps) {
+  if (places.length > 0 || loading) {
+    const many = places.length > 1;
     return (
-      <section className="section-shell py-16 md:py-24">
-        <h2 className="text-3xl font-black tracking-tight text-white md:text-5xl">Vyber si turnus</h2>
-        <div className="mx-[calc(50%-50vw)] mt-10 bg-brand-paper p-4 shadow-[0_30px_80px_rgba(0,0,0,0.45)] md:mx-0 md:rounded-[28px] md:p-6 lg:p-8">
-          <PublicCampCatalog />
+      <section id="turnusy" className="section-shell scroll-mt-24 pb-20 md:pb-32">
+        <h2 className="text-3xl font-black tracking-tight text-white md:text-6xl">Vyber si turnus</h2>
+        <p className="mt-3 max-w-xl text-base font-medium leading-7 text-white/70 md:text-lg">Přihlášku i platbu kartou vyřídíš v aplikaci Team VYS.</p>
+        {/* Jedno místo = jedna karta přes celou šířku. Víc míst stojí od šířky 1280 px po dvou vedle sebe. */}
+        <div className={`mt-8 grid gap-5 md:mt-12 ${many ? 'xl:grid-cols-2 xl:items-start' : ''}`}>
+          {places.length === 0 ? <CampPlaceSkeleton /> : places.map((place) => <CampPlaceCard key={place.key} place={place} compact={many} />)}
         </div>
       </section>
     );
   }
 
   return (
-    <section className="section-shell py-16 md:py-24">
+    <section id="turnusy" className="section-shell scroll-mt-24 pb-20 md:pb-32">
       <motion.div
         initial={{ opacity: 0, y: 30, scale: 0.98 }}
         whileInView={{ opacity: 1, y: 0, scale: 1 }}
@@ -52,9 +144,7 @@ export function CampOffer() {
           transition={{ duration: 7, repeat: Infinity, ease: 'easeInOut' }}
         />
         <div className="relative max-w-2xl">
-          <h2 className="text-balance text-4xl font-black leading-[1.02] tracking-tight text-white md:text-6xl">
-            {loading ? 'Načítám turnusy…' : 'Turnusy na léto připravujeme'}
-          </h2>
+          <h2 className="text-balance text-4xl font-black leading-[1.02] tracking-tight text-white md:text-6xl">Turnusy na léto připravujeme</h2>
           <p className="mt-5 max-w-lg text-lg font-medium leading-relaxed text-white/70 md:text-xl">
             Jakmile je vypíšeme, najdeš je tady i v aplikaci. Chceš vědět jako první?
           </p>
@@ -68,64 +158,6 @@ export function CampOffer() {
         </div>
       </motion.div>
     </section>
-  );
-}
-
-/* ---------- záběry z minulých táborů ---------- */
-
-const CAMP_PHOTOS = [
-  { src: '/tabory/tabor-trampoliny.jpg', alt: 'Kluk skáče na trampolíně při táborovém výletu' },
-  { src: '/tabory/tabor-airtrack.jpg', alt: 'Děti trénují na airtracku na písku' },
-  { src: '/tabory/tabor-rovnovaha.jpg', alt: 'Kluk balancuje na zábradlí na příměstském táboře Team VYS' },
-  { src: '/tabory/tabor-salto.jpg', alt: 'Salto na trampolíně při táborovém výletu' },
-  { src: '/tabory/tabor-hra-u-stolu.jpg', alt: 'Děti hrají hru s kelímky u stolu' },
-  { src: '/tabory/tabor-hriste-shora.jpg', alt: 'Děti na pískovém hřišti s airtrackem, pohled shora' },
-];
-
-/** Krátké video a fotky z minulých táborů. Na telefonu se posouvá do strany, na počítači je to mřížka s velkým videem. */
-export function CampMemories() {
-  const reduced = useReducedMotion();
-  const videoRef = useRef<HTMLVideoElement>(null);
-
-  // Video se začne stahovat a hrát, až když k němu návštěvník dojede; mimo obrazovku stojí.
-  useEffect(() => {
-    const video = videoRef.current;
-    if (!video || reduced) return undefined;
-    const observer = new IntersectionObserver(
-      ([entry]) => {
-        if (entry.isIntersecting) video.play().catch(() => {});
-        else video.pause();
-      },
-      { threshold: 0.35 },
-    );
-    observer.observe(video);
-    return () => observer.disconnect();
-  }, [reduced]);
-
-  const tile = 'relative aspect-[9/16] w-[62vw] max-w-[280px] shrink-0 snap-center overflow-hidden rounded-[24px] bg-white/5 md:w-auto md:max-w-none';
-
-  return (
-    <div className="-mx-5 flex snap-x snap-mandatory gap-3 overflow-x-auto px-5 pb-2 [scrollbar-width:none] md:mx-auto md:grid md:max-w-5xl md:grid-cols-5 md:gap-4 md:overflow-visible md:px-0 md:pb-0 [&::-webkit-scrollbar]:hidden">
-      <div className={`${tile} md:col-span-2 md:row-span-2 md:aspect-auto md:h-full`}>
-        <video
-          ref={videoRef}
-          src="/tabory/minule-tabory.mp4"
-          poster="/tabory/minule-tabory-poster.jpg"
-          aria-label="Krátké video z příměstského tábora Team VYS: hry na louce, balancování a záběry areálu shora"
-          muted
-          loop
-          playsInline
-          controls={Boolean(reduced)}
-          preload="none"
-          className="h-full w-full object-cover"
-        />
-      </div>
-      {CAMP_PHOTOS.map((photo) => (
-        <div key={photo.src} className={tile}>
-          <Image src={photo.src} alt={photo.alt} fill sizes="(max-width: 767px) 62vw, 200px" className="object-cover" />
-        </div>
-      ))}
-    </div>
   );
 }
 
@@ -225,6 +257,7 @@ function CampSky({ from, to }: { from: number; to: number }) {
 
 export function CampDay() {
   const reduced = useReducedMotion();
+  const uid = useId();
   const [move, setMove] = useState({ from: 0, to: 0 });
   const active = move.to;
   const setActive = (next: number | ((current: number) => number)) =>
@@ -232,6 +265,9 @@ export function CampDay() {
       const to = typeof next === 'function' ? next(current.to) : next;
       return to === current.to ? current : { from: current.to, to };
     });
+  // Rozbalená část dne. Dokud návštěvník nic neudělá, den běží sám a jen přesvěcuje řádky;
+  // podrobnosti se otevřou až na klepnutí, ať se stránka sama nehýbe pod rukama.
+  const [open, setOpen] = useState<number | null>(null);
   const [auto, setAuto] = useState(true);
   const [inView, setInView] = useState(false);
   const ref = useRef<HTMLDivElement | null>(null);
@@ -255,13 +291,13 @@ export function CampDay() {
   const slot = campSchedule[active];
 
   return (
-    <div ref={ref} className="grid items-center gap-12 lg:grid-cols-[0.9fr_1.1fr] lg:gap-16">
+    <div ref={ref} className="grid items-start gap-10 lg:grid-cols-[0.9fr_1.1fr] lg:gap-16">
       <motion.div
         initial={{ opacity: 0, y: 40 }}
         whileInView={{ opacity: 1, y: 0 }}
         viewport={{ once: true, margin: '-80px' }}
         transition={{ duration: 0.8, ease: EASE }}
-        className="relative mx-auto w-full max-w-[460px] overflow-hidden rounded-[2rem] border border-white/10 bg-[#130c22]"
+        className="relative mx-auto w-full max-w-[460px] overflow-hidden rounded-[2rem] border border-white/10 bg-[#130c22] lg:sticky lg:top-28"
       >
         <CampSky from={Math.min(move.from, SKY.length - 1)} to={Math.min(active, SKY.length - 1)} />
         <div className="relative -mt-px bg-[#130c22] px-7 pb-7 pt-2">
@@ -272,30 +308,74 @@ export function CampDay() {
         </div>
       </motion.div>
 
-      <ol className="space-y-2">
-        {campSchedule.map((item, i) => {
-          const lit = i === active;
-          return (
-            <motion.li
-              key={item.time}
-              initial={{ opacity: 0, x: 40 }}
-              whileInView={{ opacity: 1, x: 0 }}
-              viewport={{ once: true, margin: '-50px' }}
-              transition={{ duration: 0.55, delay: i * 0.07, ease: EASE }}
-            >
-              <button
-                type="button"
-                onMouseEnter={() => {
-                  setActive(i);
-                  setAuto(false);
-                }}
-                onClick={() => {
-                  setActive(i);
-                  setAuto(false);
-                }}
-                aria-pressed={lit}
-                className={`relative flex w-full items-center gap-4 overflow-hidden rounded-3xl border px-5 py-4 text-left transition-colors duration-300 md:gap-6 md:px-6 md:py-5 ${lit ? 'border-white/20 bg-white/[0.07]' : 'border-transparent hover:bg-white/[0.03]'}`}
+      <div>
+        <ol className="space-y-2">
+          {campSchedule.map((item, i) => {
+            const lit = i === active;
+            const expanded = i === open;
+            const panelId = `${uid}-den-${i}`;
+            return (
+              <motion.li
+                key={item.time}
+                initial={{ opacity: 0, x: 40 }}
+                whileInView={{ opacity: 1, x: 0 }}
+                viewport={{ once: true, margin: '-50px' }}
+                transition={{ duration: 0.55, delay: i * 0.07, ease: EASE }}
+                className={`relative overflow-hidden rounded-3xl border transition-colors duration-300 ${lit ? 'border-white/20 bg-white/[0.07]' : 'border-transparent hover:bg-white/[0.03]'}`}
               >
+                <button
+                  type="button"
+                  onMouseEnter={() => {
+                    setActive(i);
+                    setAuto(false);
+                  }}
+                  onClick={() => {
+                    setActive(i);
+                    setAuto(false);
+                    setOpen((current) => (current === i ? null : i));
+                  }}
+                  aria-expanded={expanded}
+                  aria-controls={panelId}
+                  className="flex w-full items-center gap-4 px-4 py-4 text-left md:gap-6 md:px-6 md:py-5"
+                >
+                  <motion.span
+                    animate={{ scale: lit && !reduced ? 1 : 0.86, opacity: lit ? 1 : 0.6 }}
+                    transition={{ type: 'spring', stiffness: 300, damping: 22 }}
+                    className="flex h-14 w-[4.6rem] shrink-0 items-center justify-center rounded-2xl text-lg font-black text-[#0B0B10] md:h-16 md:w-20 md:text-xl"
+                    style={{ background: DAY_COLORS[i], fontVariantNumeric: 'tabular-nums' }}
+                  >
+                    {item.time.slice(0, 5)}
+                  </motion.span>
+                  <span className="min-w-0 flex-1">
+                    <span className={`block text-xl font-black leading-tight tracking-tight transition-colors duration-300 md:text-3xl ${lit ? 'text-white' : 'text-white/70'}`}>{item.title}</span>
+                    <span className={`mt-1 block text-[15px] font-medium leading-6 transition-colors duration-300 md:text-base ${lit ? 'text-white/80' : 'text-white/70'}`}>{item.text}</span>
+                  </span>
+                  <ChevronDown size={22} className={`shrink-0 transition-transform duration-200 ${expanded ? 'rotate-180 text-white' : 'text-white/70'}`} />
+                </button>
+
+                <AnimatePresence initial={false}>
+                  {expanded ? (
+                    <motion.div
+                      key="podrobnosti"
+                      id={panelId}
+                      initial={{ height: 0, opacity: 0 }}
+                      animate={{ height: 'auto', opacity: 1 }}
+                      exit={{ height: 0, opacity: 0 }}
+                      transition={{ duration: 0.25, ease: EASE }}
+                      className="overflow-hidden"
+                    >
+                      <ul className="grid gap-3 px-5 pb-6 pt-1 md:pb-7 md:pl-[8rem] md:pr-8">
+                        {item.details.map((detail) => (
+                          <li key={detail} className="flex items-start gap-3 text-[15px] font-medium leading-6 text-white/85 md:text-base md:leading-7">
+                            <span aria-hidden className="mt-[11px] h-[3px] w-3.5 shrink-0 rounded-full md:mt-[13px]" style={{ background: DAY_COLORS[i] }} />
+                            {detail}
+                          </li>
+                        ))}
+                      </ul>
+                    </motion.div>
+                  ) : null}
+                </AnimatePresence>
+
                 {lit && running ? (
                   <motion.span
                     key={`bar-${active}`}
@@ -306,30 +386,23 @@ export function CampDay() {
                     transition={{ duration: DAY_MS / 1000, ease: 'linear' }}
                   />
                 ) : null}
-                <motion.span
-                  animate={{ scale: lit && !reduced ? 1 : 0.86, opacity: lit ? 1 : 0.55 }}
-                  transition={{ type: 'spring', stiffness: 300, damping: 22 }}
-                  className="flex h-14 w-[4.6rem] shrink-0 items-center justify-center rounded-2xl text-lg font-black text-[#0B0B10] md:h-16 md:w-20 md:text-xl"
-                  style={{ background: DAY_COLORS[i], fontVariantNumeric: 'tabular-nums' }}
-                >
-                  {item.time.slice(0, 5)}
-                </motion.span>
-                <span className="min-w-0">
-                  <span className={`block text-xl font-black leading-tight tracking-tight transition-colors duration-300 md:text-3xl ${lit ? 'text-white' : 'text-white/45'}`}>{item.title}</span>
-                  <span className={`mt-1 block text-[15px] font-medium leading-6 transition-colors duration-300 md:text-base ${lit ? 'text-white/75' : 'text-white/35'}`}>{item.text}</span>
-                </span>
-              </button>
-            </motion.li>
-          );
-        })}
-      </ol>
+              </motion.li>
+            );
+          })}
+        </ol>
+
+        <p className="mt-7 max-w-xl px-4 text-[15px] font-medium leading-6 text-white/70 md:px-6 md:text-base md:leading-7">
+          Jeden den v týdnu je místo tréninku výlet. Podrobný program svého turnusu najdeš před táborem v aplikaci Team VYS mezi dokumenty tábora.
+        </p>
+      </div>
     </div>
   );
 }
 
 /* ---------- co je v ceně: velký jezdící pás ---------- */
 
-const INCLUDED = ['Obědy a svačiny', 'Pitný režim', 'Táborové tričko', 'Trenéři a animátoři', 'Trénink, hry a výzvy', 'Překážková dráha'];
+// Drží se toho, co má tábor v adminu v poli „V ceně". Nic, co neplatí, sem nepsat.
+const INCLUDED = ['Obědy v restauraci', 'Dvě svačiny denně', 'Pitný režim', 'Jednodenní výlet', 'Táborové tričko', 'Tréninky s trenéry'];
 
 export function CampIncluded() {
   const row = [...INCLUDED, ...INCLUDED];
@@ -347,88 +420,67 @@ export function CampIncluded() {
   );
 }
 
-/* ---------- čím jsme jiní: tři věty, svítí ta uprostřed obrazovky ---------- */
+/* ---------- čím jsme jiní: co u nás odpadá a co je místo toho ---------- */
 
+// Řádky svítící podle posunu stránky jsou na Kontaktech (telefonní linky) — tady je záměrně jiná podoba.
 const DIFFERENCES = [
-  { title: 'Celý den v pohybu', text: 'Trénink, hry a překážková dráha od rána do odpoledne.' },
-  { title: 'Bez ranního papírování', text: 'Přihlášku, souhlasy i zdravotní údaje vyplníš předem v aplikaci.' },
-  { title: 'Vedou to certifikovaní trenéři', text: 'A animátoři, kteří děti opravdu baví.' },
+  {
+    old: 'Papíry první ráno',
+    title: 'Přihláška v aplikaci',
+    text: 'Podepíšeš ji v telefonu, údaje dítěte jsou předvyplněné. První ráno už nic nevyplňuješ.',
+  },
+  {
+    old: 'Jen hlídání',
+    title: 'Každý den trénink',
+    text: 'Parkour s trenéry Team VYS, od bezpečných dopadů po přeskoky.',
+  },
+  {
+    old: 'Shánění potvrzení',
+    title: 'Potvrzení pro pojišťovnu',
+    text: 'Potvrzení o platbě si stáhneš v aplikaci u své platby. Hodí se k žádosti o příspěvek od pojišťovny nebo zaměstnavatele.',
+  },
 ];
 
 export function CampDifferences() {
   const reduced = useReducedMotion();
-  const [active, setActive] = useState(0);
-  const rows = useRef<(HTMLLIElement | null)[]>([]);
-
-  useEffect(() => {
-    let frame = 0;
-    const update = () => {
-      frame = 0;
-      const middle = window.innerHeight * 0.55;
-      let best = 0;
-      let bestDistance = Infinity;
-      rows.current.forEach((row, i) => {
-        if (!row) return;
-        const rect = row.getBoundingClientRect();
-        const distance = Math.abs(rect.top + rect.height / 2 - middle);
-        if (distance < bestDistance) {
-          bestDistance = distance;
-          best = i;
-        }
-      });
-      setActive(best);
-    };
-    const onScroll = () => {
-      if (!frame) frame = window.requestAnimationFrame(update);
-    };
-    update();
-    window.addEventListener('scroll', onScroll, { passive: true });
-    window.addEventListener('resize', onScroll);
-    return () => {
-      window.removeEventListener('scroll', onScroll);
-      window.removeEventListener('resize', onScroll);
-      if (frame) window.cancelAnimationFrame(frame);
-    };
-  }, []);
-
   return (
-    <ol className="space-y-4 md:space-y-8">
-      {DIFFERENCES.map((item, i) => {
-        const lit = i === active;
-        return (
-          <motion.li
-            key={item.title}
-            ref={(el) => {
-              rows.current[i] = el;
-            }}
-            initial={{ opacity: 0, y: 30 }}
-            whileInView={{ opacity: 1, y: 0 }}
-            viewport={{ once: true, margin: '-60px' }}
-            transition={{ duration: 0.6, delay: i * 0.06, ease: EASE }}
-            onMouseEnter={() => setActive(i)}
-            className="relative py-4 md:py-6"
-          >
-            <motion.div
-              animate={{ x: lit && !reduced ? 16 : 0, opacity: lit ? 1 : 0.3 }}
-              transition={{ type: 'spring', stiffness: 260, damping: 28 }}
-              className="flex items-start gap-5 md:gap-8"
-            >
-              <span className={`text-5xl font-black leading-none tracking-tight md:text-8xl ${lit ? 'bg-gradient-to-br from-brand-purple-light to-[#F12BB3] bg-clip-text text-transparent' : 'text-white/40'}`} style={{ fontVariantNumeric: 'tabular-nums' }}>
-                {i + 1}
-              </span>
-              <span className="min-w-0 pt-1">
-                <span className="block text-3xl font-black leading-[1.02] tracking-tight text-white md:text-6xl">{item.title}</span>
-                <span className="mt-2 block max-w-xl text-lg font-medium leading-relaxed text-white/70 md:text-xl">{item.text}</span>
-              </span>
-            </motion.div>
+    <ul className="grid gap-12 md:grid-cols-3 md:gap-10 lg:gap-14">
+      {DIFFERENCES.map((item, i) => (
+        // Stav „na obrazovce" hlídá celý sloupec a škrt ho přebírá: samotná čára má na začátku nulovou šířku,
+        // takže by ji prohlížeč jako viditelnou nikdy neohlásil.
+        <motion.li
+          key={item.title}
+          initial={reduced ? false : 'hidden'}
+          whileInView="shown"
+          viewport={{ once: true, margin: '-60px' }}
+          variants={{ hidden: { opacity: 0, y: 24 }, shown: { opacity: 1, y: 0 } }}
+          transition={{ duration: 0.5, delay: i * 0.08, ease: EASE }}
+        >
+          <p className="relative inline-block text-xl font-bold leading-7 text-white/75 md:text-2xl md:leading-8">
+            <span className="sr-only">Místo: </span>
+            {item.old}
+            {/* škrt se přetáhne přes větu, až na ni návštěvník dojede */}
             <motion.span
-              className="absolute bottom-0 left-0 h-px bg-gradient-to-r from-brand-purple via-[#F12BB3] to-transparent"
-              animate={{ width: lit ? '100%' : '0%', opacity: lit ? 1 : 0 }}
-              transition={{ duration: 0.6, ease: EASE }}
+              aria-hidden
+              className="absolute -inset-x-1.5 top-[56%] h-[2px] origin-left rounded-full bg-[#F12BB3]"
+              variants={{ hidden: { scaleX: 0 }, shown: { scaleX: 1 } }}
+              transition={{ duration: 0.45, delay: 0.25 + i * 0.12, ease: EASE }}
             />
-          </motion.li>
-        );
-      })}
-    </ol>
+          </p>
+          <h3 className="mt-3 text-balance text-[2rem] font-black leading-[1.05] tracking-tight text-white md:text-[2.25rem] lg:text-[2.75rem]">{item.title}</h3>
+          <p className="mt-4 max-w-md text-base font-medium leading-7 text-white/70 md:text-lg md:leading-8">{item.text}</p>
+        </motion.li>
+      ))}
+    </ul>
   );
+}
+
+/* ---------- závěr: s vypsaným turnusem zve do aplikace, jinak k napsání ---------- */
+
+export function CampCta() {
+  const { hasCamps, loading } = useHasCamps();
+  if (hasCamps || loading) {
+    return <SubpageCta title="Přihlas dítě" highlight="na tábor" ctaHref="/aplikace" ctaLabel="Přihlásit v aplikaci" secondaryHref="/kontakty" secondaryLabel="Mám dotaz" />;
+  }
+  return <SubpageCta title="Chceš vědět o táboře" highlight="jako první?" ctaHref="/kontakty" ctaLabel="Napiš nám" secondaryHref="/krouzky" secondaryLabel="Zatím zkus kroužek" />;
 }
