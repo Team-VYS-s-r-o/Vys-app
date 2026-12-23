@@ -1,23 +1,42 @@
 'use client';
 
 import { AnimatePresence, motion } from 'framer-motion';
-import { ArrowRight, ArrowUpRight, Check, ChevronDown } from 'lucide-react';
+import {
+  Apple,
+  ArrowRight,
+  ArrowUpRight,
+  Backpack,
+  Check,
+  Dumbbell,
+  Footprints,
+  GlassWater,
+  IdCard,
+  Mountain,
+  Pill,
+  Shirt,
+  Sun,
+  Utensils,
+  type LucideIcon,
+} from 'lucide-react';
 import Image from 'next/image';
 import Link from 'next/link';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 
 import type { ParentProduct } from '@/lib/portal-content';
 import { usePublicCoaches, type PublicCoachSummary } from '@/lib/use-public-coaches';
 
 /**
- * Karta tábora na stránce Tábory. Jedna karta = jedno místo (město + škola);
- * nahoře fotka města a mapka, pod tím termíny s cenou a tlačítkem. Víc turnusů
- * na stejném místě jsou řádky pod sebou, další město je další karta.
+ * Nabídka táborů na stránce Tábory. Jedno místo (město + škola) = jedna „scéna":
+ * fotka města s velkým jménem, mapka se školou, pod tím termíny s cenou a tlačítkem
+ * a čtyři záložky s podrobnostmi. Když je míst víc, nad scénou se objeví jména měst
+ * a scéna se mezi nimi přepíná — stránka se tím s každým dalším městem neprodlužuje.
  *
- * Fotky z táborů sem nepatří (David 23. 12. 2026) — kartu vede město.
+ * Všechno leží přímo na tmavé stránce, bez světlé karty kolem (David 24. 12. 2026).
+ * Fotky z táborů sem nepatří — scénu vede město.
  */
 
 const EASE = [0.22, 1, 0.36, 1] as const;
+const FOCUS = 'outline-none focus-visible:ring-2 focus-visible:ring-[#C084FC] focus-visible:ring-offset-2 focus-visible:ring-offset-[#0B0B10]';
 
 /* ---------- města ---------- */
 
@@ -31,7 +50,7 @@ type CityVisual = {
   focus?: string;
 };
 
-// Nové město: fotka do `public/mesta/`, řádek sem a do `zdroje-fotek-mest.md`. Bez fotky karta ukáže jméno města na barevné ploše.
+// Nové město: fotka do `public/mesta/`, řádek sem a do `zdroje-fotek-mest.md`. Bez fotky scéna ukáže jméno města na barevné ploše.
 const CITY_VISUALS: Record<string, CityVisual> = {
   prostejov: {
     photo: '/mesta/prostejov.jpg',
@@ -46,11 +65,20 @@ function slug(value: string) {
   return value.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]/g, '');
 }
 
+/** „Brandýs" i „Brandýs nad Labem" najdou stejnou fotku. */
+function cityVisual(city: string): CityVisual | undefined {
+  const key = slug(city);
+  if (!key) return undefined;
+  if (CITY_VISUALS[key]) return CITY_VISUALS[key];
+  const match = Object.keys(CITY_VISUALS).find((name) => key.startsWith(name) || name.startsWith(key));
+  return match ? CITY_VISUALS[match] : undefined;
+}
+
 /* ---------- termín, cena, místa ---------- */
 
 type Range = { from: Date; to: Date; days: number };
 
-/** „26. 7. – 30. 7. 2027" → data a počet dní. Jiný zápis vrátí null a karta ukáže text tak, jak je v adminu. */
+/** „26. 7. – 30. 7. 2027" → data a počet dní. Jiný zápis vrátí null a scéna ukáže text tak, jak je v adminu. */
 function parseRange(meta: string): Range | null {
   const match = meta.match(/(\d{1,2})\.\s*(\d{1,2})\.\s*(\d{4})?\s*[–—-]\s*(\d{1,2})\.\s*(\d{1,2})\.\s*(\d{4})/);
   if (!match) return null;
@@ -68,6 +96,15 @@ function rangeLabel(meta: string) {
   const [d1, m1] = [range.from.getUTCDate(), range.from.getUTCMonth() + 1];
   const [d2, m2, year] = [range.to.getUTCDate(), range.to.getUTCMonth() + 1, range.to.getUTCFullYear()];
   return m1 === m2 ? `${d1}.–${d2}.\u00a0${m2}.\u00a0${year}` : `${d1}.\u00a0${m1}.\u00a0–\u00a0${d2}.\u00a0${m2}.\u00a0${year}`;
+}
+
+/** „26.–30. 7." — krátká podoba bez roku pro výběr města. */
+function shortRangeLabel(meta: string) {
+  const range = parseRange(meta);
+  if (!range) return meta;
+  const [d1, m1] = [range.from.getUTCDate(), range.from.getUTCMonth() + 1];
+  const [d2, m2] = [range.to.getUTCDate(), range.to.getUTCMonth() + 1];
+  return m1 === m2 ? `${d1}.–${d2}.\u00a0${m2}.` : `${d1}.\u00a0${m1}.\u00a0–\u00a0${d2}.\u00a0${m2}.`;
 }
 
 const nbsp = (value: string) => value.replace(/ /g, '\u00a0');
@@ -109,6 +146,28 @@ export function groupCampsByPlace(products: ParentProduct[]): CampPlace[] {
     .sort((a, b) => a.lead.city.localeCompare(b.lead.city, 'cs') || start(a.lead) - start(b.lead));
 }
 
+/* ---------- plynulá změna výšky ---------- */
+
+/** Obal, který výšku obsahu nepřeskočí, ale dojede k ní (přepnutí záložky, jiné město). */
+function AutoHeight({ children }: { children: ReactNode }) {
+  const inner = useRef<HTMLDivElement | null>(null);
+  const [height, setHeight] = useState<number | 'auto'>('auto');
+
+  useEffect(() => {
+    const el = inner.current;
+    if (!el || typeof ResizeObserver === 'undefined') return undefined;
+    const observer = new ResizeObserver(() => setHeight(el.offsetHeight));
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+
+  return (
+    <motion.div initial={false} animate={{ height }} transition={{ duration: 0.25, ease: EASE }} className="overflow-hidden">
+      <div ref={inner}>{children}</div>
+    </motion.div>
+  );
+}
+
 /* ---------- mapka ---------- */
 
 const TILE = 256;
@@ -123,6 +182,7 @@ const TILE_SOURCES = [
 /**
  * Výřez mapy složený přímo z dlaždic — bez knihovny, nejde posouvat ani přibližovat,
  * takže na telefonu nechytá posun stránky. Bod (škola) sedí vždy na stejném místě výřezu.
+ * Dlaždice jsou přebarvené do tmava, ať mapa na tmavé stránce nesvítí.
  */
 function PlaceMap({ lat, lng, venue, zoom = 15 }: { lat: number; lng: number; venue: string; zoom?: number }) {
   const ref = useRef<HTMLDivElement | null>(null);
@@ -181,9 +241,9 @@ function PlaceMap({ lat, lng, venue, zoom = 15 }: { lat: number; lng: number; ve
   }
 
   return (
-    <div ref={ref} className="absolute inset-0 overflow-hidden bg-[#EEE9F6]">
-      {/* Bod sedí v 50 % šířky a 62 % výšky — nad ním je místo pro štítek školy. */}
-      <div className="absolute left-1/2 top-[62%] [filter:saturate(0.6)_contrast(0.97)_brightness(1.03)]" aria-hidden>
+    <div ref={ref} className="absolute inset-0 overflow-hidden bg-[#15121f]">
+      {/* Bod sedí v 50 % šířky a 58 % výšky — nad ním je místo pro štítek školy. */}
+      <div className="absolute left-1/2 top-[58%] [filter:invert(1)_hue-rotate(205deg)_saturate(0.55)_brightness(0.82)_contrast(0.92)]" aria-hidden>
         {visible
           ? tiles.map(({ dx, dy }) => (
               // eslint-disable-next-line @next/next/no-img-element
@@ -210,9 +270,12 @@ function PlaceMap({ lat, lng, venue, zoom = 15 }: { lat: number; lng: number; ve
           : null}
       </div>
 
+      {/* světlo kolem školy, ať je bod vidět na první pohled */}
+      <div aria-hidden className="pointer-events-none absolute left-1/2 top-[58%] h-40 w-40 -translate-x-1/2 -translate-y-1/2 rounded-full bg-[radial-gradient(circle,rgba(241,43,179,0.38)_0%,rgba(139,29,255,0.18)_45%,transparent_70%)]" />
+
       {/* štítek školy se špičkou přesně na místě */}
-      <div className="pointer-events-none absolute left-1/2 top-[62%] -translate-x-1/2 -translate-y-full pb-[9px]">
-        <div className="relative flex w-max max-w-[210px] items-center gap-2 rounded-[16px] bg-white py-[5px] pl-[5px] pr-3 text-[13px] font-extrabold leading-[1.2] text-brand-ink shadow-[0_8px_22px_rgba(23,18,32,0.2),0_0_0_1px_rgba(23,18,32,0.06)]">
+      <div className="pointer-events-none absolute left-1/2 top-[58%] -translate-x-1/2 -translate-y-full pb-[9px]">
+        <div className="relative flex w-max max-w-[210px] items-center gap-2 rounded-[16px] bg-white py-[5px] pl-[5px] pr-3 text-[13px] font-extrabold leading-[1.2] text-brand-ink shadow-[0_10px_26px_rgba(0,0,0,0.45)]">
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img src="/vys-logo-pin.webp" alt="" width={26} height={26} className="h-[26px] w-[26px] shrink-0 object-contain" />
           {venue}
@@ -224,7 +287,7 @@ function PlaceMap({ lat, lng, venue, zoom = 15 }: { lat: number; lng: number; ve
         href="https://www.openstreetmap.org/copyright"
         target="_blank"
         rel="noreferrer"
-        className="absolute right-2 top-2 z-10 rounded bg-white/85 px-1.5 py-1 text-[11px] font-semibold leading-none text-brand-ink/80 hover:text-brand-ink"
+        className={`absolute right-2 top-2 z-10 rounded bg-black/45 px-1.5 py-1 text-[11px] font-semibold leading-none text-white/85 hover:text-white ${FOCUS}`}
       >
         © OpenStreetMap
       </a>
@@ -232,48 +295,37 @@ function PlaceMap({ lat, lng, venue, zoom = 15 }: { lat: number; lng: number; ve
   );
 }
 
-/* ---------- karta místa ---------- */
+/* ---------- termín ---------- */
 
-const LABEL = 'text-[13px] font-bold leading-5 text-brand-ink-soft';
-
-function Fact({ label, value }: { label: string; value: string }) {
-  return (
-    <div>
-      <dt className={LABEL}>{label}</dt>
-      <dd className="mt-0.5 text-base font-black leading-6 text-brand-ink">{value}</dd>
-    </div>
-  );
-}
-
-function TurnusRow({ product, alone, compact }: { product: ParentProduct; alone: boolean; compact: boolean }) {
+function TurnusRow({ product, alone }: { product: ParentProduct; alone: boolean }) {
   const range = parseRange(product.primaryMeta);
   const perDay = range && product.price > 0 ? Math.round(product.price / range.days) : null;
   const spots = spotsLeft(product.capacityCurrent, product.capacityTotal);
   const full = spots?.tone === 'full';
-  const big = compact ? 'md:text-[2.25rem] xl:text-[2rem]' : 'md:text-[2.25rem]';
-  const wide = compact ? 'xl:col-span-2' : '';
+  const big = `whitespace-nowrap text-[1.75rem] font-black leading-none tracking-tight md:text-[2.5rem] ${full ? 'text-white/60' : 'text-white'}`;
 
   return (
-    <li className={`grid gap-x-8 gap-y-4 py-6 first:pt-0 md:py-7 md:grid-cols-[minmax(0,1fr)_auto_auto] md:items-center ${compact ? 'xl:grid-cols-[minmax(0,1fr)_auto] xl:items-start' : ''}`}>
+    // Víc termínů pod sebou: sloupec s tlačítkem má pevnou šířku, ať ceny stojí přesně pod sebou.
+    <li className={`grid gap-x-10 gap-y-4 py-7 first:pt-0 md:items-center md:py-8 ${alone ? 'md:grid-cols-[minmax(0,1fr)_auto_auto]' : 'md:grid-cols-[minmax(0,1fr)_auto_11.5rem]'}`}>
       <div>
-        <p className={`whitespace-nowrap text-[1.75rem] font-black leading-none tracking-tight text-brand-ink ${big}`}>{rangeLabel(product.primaryMeta)}</p>
+        <p className={big}>{rangeLabel(product.primaryMeta)}</p>
         {spots && !full ? (
-          <p className={`mt-2.5 text-[15px] font-bold leading-5 ${spots.tone === 'warm' ? 'text-brand-pink-deep' : 'text-brand-ink-soft'}`}>{spots.text}</p>
+          <p className={`mt-2.5 text-[15px] font-bold leading-5 md:text-base ${spots.tone === 'warm' ? 'text-[#FFB21A]' : 'text-white/70'}`}>{spots.text}</p>
         ) : null}
       </div>
 
       <div className="flex items-baseline gap-3 md:block md:text-right">
-        <p className={`whitespace-nowrap text-[1.75rem] font-black leading-none tracking-tight text-brand-ink ${big}`}>{nbsp(product.priceLabel)}</p>
-        {perDay ? <p className="whitespace-nowrap text-[15px] font-bold leading-5 text-brand-ink-soft md:mt-2.5">{`${perDay.toLocaleString('cs-CZ')}\u00a0Kč na\u00a0den`}</p> : null}
+        <p className={big}>{nbsp(product.priceLabel)}</p>
+        {perDay ? <p className="whitespace-nowrap text-[15px] font-bold leading-5 text-white/70 md:mt-2.5 md:text-base">{`${perDay.toLocaleString('cs-CZ')}\u00a0Kč na\u00a0den`}</p> : null}
       </div>
 
       {full ? (
-        <span className={`inline-flex h-14 items-center justify-center rounded-full bg-brand-ink/[0.06] px-7 text-[15px] font-black text-brand-ink-soft ${wide}`}>Obsazeno</span>
+        <span className="inline-flex h-14 items-center justify-center rounded-full bg-white/[0.08] px-6 text-[15px] font-black text-white/70">Obsazeno</span>
       ) : (
         <Link
           href="/aplikace"
           aria-label={`Přihlásit dítě na tábor ${product.city}, ${rangeLabel(product.primaryMeta)}`}
-          className={`group inline-flex h-14 items-center justify-center gap-2 whitespace-nowrap rounded-full bg-gradient-brand px-7 text-[15px] font-black text-white shadow-brand-soft transition-transform duration-200 hover:-translate-y-0.5 ${wide}`}
+          className={`group inline-flex h-14 items-center justify-center gap-2 whitespace-nowrap rounded-full bg-gradient-brand px-6 text-[15px] ${alone ? 'md:px-8' : ''} font-black text-white shadow-[0_14px_40px_-12px_rgba(241,43,179,0.65)] transition-transform duration-200 hover:-translate-y-0.5 ${FOCUS}`}
         >
           {alone ? 'Přihlásit dítě v aplikaci' : 'Přihlásit dítě'}
           <ArrowRight size={18} className="transition-transform duration-200 group-hover:translate-x-0.5" />
@@ -283,72 +335,177 @@ function TurnusRow({ product, alone, compact }: { product: ParentProduct; alone:
   );
 }
 
-function CheckList({ title, items }: { title: string; items: string[] }) {
+/* ---------- podrobnosti v záložkách ---------- */
+
+// Položky „V ceně" a „Co s sebou" píše správce volným textem — obrázek se hledá podle slova v nich.
+const ITEM_ICONS: Array<[RegExp, LucideIcon]> = [
+  [/obed|jidl|strav/, Utensils],
+  [/svacin/, Apple],
+  [/pitn|piti|lahev|lahve/, GlassWater],
+  [/vylet/, Mountain],
+  [/trenink|trener|hry/, Dumbbell],
+  [/boty|obuv/, Footprints],
+  [/tricko|tricka|obleceni/, Shirt],
+  [/ksilt|krem|opalov/, Sun],
+  [/kartic|pojistov/, IdCard],
+  [/lek/, Pill],
+  [/batoh/, Backpack],
+];
+
+function itemIcon(text: string): LucideIcon {
+  const plain = text.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  return ITEM_ICONS.find(([pattern]) => pattern.test(plain))?.[1] ?? Check;
+}
+
+function IconList({ items }: { items: string[] }) {
   return (
-    <div>
-      <h4 className="text-base font-black text-brand-ink">{title}</h4>
-      <ul className="mt-3 grid gap-2.5">
-        {items.map((item) => (
-          <li key={item} className="flex items-start gap-2.5 text-[15px] font-semibold leading-6 text-brand-ink">
-            <Check size={17} strokeWidth={3} className="mt-[3px] shrink-0 text-brand-purple" />
+    <ul className="grid gap-x-10 gap-y-5 sm:grid-cols-2 lg:grid-cols-3">
+      {items.map((item) => {
+        const Icon = itemIcon(item);
+        return (
+          <li key={item} className="flex items-start gap-3.5 text-base font-semibold leading-6 text-white md:text-[17px] md:leading-7">
+            <Icon size={24} strokeWidth={2} className="mt-0.5 shrink-0 text-[#C084FC]" />
             {item}
           </li>
-        ))}
-      </ul>
-    </div>
+        );
+      })}
+    </ul>
   );
 }
 
-// Tyhle údaje z adminu už karta ukazuje jinde (termín, čas, věk, skupina) nebo je říká vlastní větou (dokumenty).
+// Platí pro každý tábor: jsou to výchozí dokumenty klubu pro typ Tábor.
+const SIGNUP_STEPS = [
+  { title: 'Přihláška', text: 'V aplikaci vybereš turnus a podepíšeš přihlášku. Údaje dítěte jsou předvyplněné.' },
+  { title: 'Platba', text: 'Zaplatíš kartou přímo v aplikaci.' },
+  { title: 'Dokumenty', text: 'Po zaplacení doplníš zdravotní dotazník a prohlášení k odchodu dítěte a lékům. Pak se ti ukáže vstupenka s QR kódem.' },
+];
+
+// Tyhle údaje z adminu už scéna ukazuje jinde (termín, čas, věk, skupina) nebo je říká záložka „Jak se přihlásit".
 const SHOWN_ELSEWHERE = new Set(['termin', 'cas', 'vek', 'kapacita', 'dokumenty', 'cena', 'misto']);
 
-function PlaceDetails({ product, coaches, compact }: { product: ParentProduct; coaches: PublicCoachSummary[]; compact: boolean }) {
+type InfoTab = { id: string; label: string; body: ReactNode };
+
+function PlaceInfo({ product, coaches }: { product: ParentProduct; coaches: PublicCoachSummary[] }) {
+  const uid = useId();
   const included = (product.includedItems ?? []).filter(Boolean);
   const bring = (product.bringItems ?? []).filter(Boolean);
   const focus = product.trainingFocus.filter(Boolean).slice(0, 5);
   const extra = (product.importantInfo ?? []).filter((item) => item.label && item.value && !SHOWN_ELSEWHERE.has(slug(item.label)));
+  const notes = [
+    ...(focus.length > 0 ? [{ label: 'Na co se zaměříme', value: focus.join(', ') }] : []),
+    ...(coaches.length > 0 ? [{ label: 'Trenéři tábora', value: coaches.map((coach) => coach.name).join(', ') }] : []),
+    ...extra,
+  ];
+
+  const tabs: InfoTab[] = [
+    ...(included.length > 0 ? [{ id: 'cena', label: 'V ceně', body: <IconList items={included} /> }] : []),
+    ...(bring.length > 0 ? [{ id: 'sebou', label: 'Co s sebou', body: <IconList items={bring} /> }] : []),
+    {
+      id: 'prihlaska',
+      label: 'Jak se přihlásit',
+      body: (
+        <ol className="grid gap-x-10 gap-y-7 md:grid-cols-3">
+          {SIGNUP_STEPS.map((step, i) => (
+            <li key={step.title} className="flex gap-4">
+              <span aria-hidden className="bg-gradient-to-br from-[#C084FC] to-[#F12BB3] bg-clip-text text-[2.75rem] font-black leading-[0.9] text-transparent" style={{ fontVariantNumeric: 'tabular-nums' }}>
+                {i + 1}
+              </span>
+              <span>
+                <span className="block text-lg font-black text-white">{step.title}</span>
+                <span className="mt-1.5 block text-base font-medium leading-6 text-white/75">{step.text}</span>
+              </span>
+            </li>
+          ))}
+        </ol>
+      ),
+    },
+    ...(product.description || notes.length > 0
+      ? [
+          {
+            id: 'vedet',
+            label: 'Dobré vědět',
+            body: (
+              <div className="grid gap-x-12 gap-y-7 lg:grid-cols-2">
+                {product.description ? <p className="text-base font-medium leading-7 text-white/85 md:text-[17px] md:leading-8">{product.description}</p> : null}
+                {notes.length > 0 ? (
+                  <dl className="grid gap-5">
+                    {notes.map((note) => (
+                      <div key={note.label}>
+                        <dt className="text-base font-black text-white">{note.label}</dt>
+                        <dd className="mt-1.5 text-base font-medium leading-6 text-white/75">{note.value}</dd>
+                      </div>
+                    ))}
+                  </dl>
+                ) : null}
+              </div>
+            ),
+          },
+        ]
+      : []),
+  ];
+
+  const [active, setActive] = useState(tabs[0].id);
+  const current = tabs.find((tab) => tab.id === active) ?? tabs[0];
 
   return (
-    <div className="pb-2 pt-6">
-      {product.description ? <p className="max-w-3xl text-base font-semibold leading-7 text-brand-ink">{product.description}</p> : null}
-
-      <div className={`mt-8 grid gap-x-10 gap-y-9 md:grid-cols-3 ${compact ? 'xl:grid-cols-1' : ''}`}>
-        {included.length > 0 ? <CheckList title="V ceně" items={included} /> : null}
-        {bring.length > 0 ? <CheckList title="Co s sebou" items={bring} /> : null}
-        <div>
-          <h4 className="text-base font-black text-brand-ink">Přihláška a dokumenty</h4>
-          <p className="mt-3 text-[15px] font-semibold leading-6 text-brand-ink">
-            Všechno vyřídíš v aplikaci. Před platbou podepíšeš jen přihlášku, údaje dítěte jsou předvyplněné. Zdravotní dotazník a prohlášení k odchodu dítěte doplníš po zaplacení.
-          </p>
-          {focus.length > 0 ? (
-            <>
-              <h4 className="mt-7 text-base font-black text-brand-ink">Na co se zaměříme</h4>
-              <p className="mt-3 text-[15px] font-semibold leading-6 text-brand-ink">{focus.join(', ')}</p>
-            </>
-          ) : null}
-          {coaches.length > 0 ? (
-            <>
-              <h4 className="mt-7 text-base font-black text-brand-ink">Trenéři tábora</h4>
-              <p className="mt-3 text-[15px] font-semibold leading-6 text-brand-ink">{coaches.map((coach) => coach.name).join(', ')}</p>
-            </>
-          ) : null}
-          {extra.map((item) => (
-            <div key={item.label}>
-              <h4 className="mt-7 text-base font-black text-brand-ink">{item.label}</h4>
-              <p className="mt-3 text-[15px] font-semibold leading-6 text-brand-ink">{item.value}</p>
-            </div>
-          ))}
-        </div>
+    <div className="border-t border-white/10 pt-6 md:pt-7">
+      <div role="tablist" aria-label="Podrobnosti tábora" className="flex flex-wrap gap-x-7 gap-y-1 md:gap-x-9">
+        {tabs.map((tab) => {
+          const selected = tab.id === current.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              role="tab"
+              id={`${uid}-tab-${tab.id}`}
+              aria-selected={selected}
+              aria-controls={`${uid}-panel`}
+              onClick={() => setActive(tab.id)}
+              className={`relative rounded-md py-2.5 text-base font-black transition-colors duration-200 md:text-lg ${selected ? 'text-white' : 'text-white/70 hover:text-white'} ${FOCUS}`}
+            >
+              {tab.label}
+              {selected ? <motion.span layoutId={`${uid}-line`} className="absolute inset-x-0 bottom-0 h-[3px] rounded-full bg-gradient-to-r from-[#C084FC] to-[#F12BB3]" transition={{ duration: 0.25, ease: EASE }} /> : null}
+            </button>
+          );
+        })}
       </div>
+
+      <AutoHeight>
+        <AnimatePresence mode="wait" initial={false}>
+          <motion.div
+            key={current.id}
+            role="tabpanel"
+            id={`${uid}-panel`}
+            aria-labelledby={`${uid}-tab-${current.id}`}
+            initial={{ opacity: 0, y: 8 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.18, ease: EASE }}
+            className="pb-1 pt-7 md:pt-9"
+          >
+            {current.body}
+          </motion.div>
+        </AnimatePresence>
+      </AutoHeight>
     </div>
   );
 }
 
-export function CampPlaceCard({ place, compact = false }: { place: CampPlace; compact?: boolean }) {
+/* ---------- scéna jednoho místa ---------- */
+
+function Fact({ label, value }: { label: string; value: string }) {
+  return (
+    <div>
+      <dt className="text-[13px] font-bold leading-5 text-white/70">{label}</dt>
+      <dd className="mt-0.5 text-base font-black leading-6 text-white md:text-[17px]">{value}</dd>
+    </div>
+  );
+}
+
+function PlaceStage({ place }: { place: CampPlace }) {
   const { coachesForIds } = usePublicCoaches();
-  const [open, setOpen] = useState(false);
   const { lead, turnusy } = place;
-  const visual = CITY_VISUALS[slug(lead.city)];
+  const visual = cityVisual(lead.city);
   const hasPoint = typeof lead.latitude === 'number' && typeof lead.longitude === 'number';
   const address = lead.mapQuery && /\d/.test(lead.mapQuery) ? lead.mapQuery : `${lead.venue}, ${lead.city}`;
   const mapHref = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(lead.mapQuery || `${lead.venue} ${lead.city}`)}`;
@@ -357,28 +514,31 @@ export function CampPlaceCard({ place, compact = false }: { place: CampPlace; co
   const dailyTime = /\d{1,2}[:.]\d{2}/.test(lead.secondaryMeta ?? '') ? lead.secondaryMeta.replace(/(\d)\s*[–-]\s*(\d)/g, '$1\u2060–\u2060$2') : null;
   const age = lead.ageFrom && lead.ageTo ? `${lead.ageFrom}–${lead.ageTo}\u00a0let` : null;
   const group = lead.capacityTotal > 0 ? `nejvýš ${lead.capacityTotal}\u00a0dětí` : null;
-  const panelId = `tabor-${place.key}`;
-  const mediaHeight = compact ? 'md:h-[300px] xl:h-[230px]' : 'md:h-[300px]';
 
   return (
-    <article aria-label={lead.title || `Tábor ${lead.city}`} className="rounded-[28px] bg-brand-paper p-2.5 text-brand-ink shadow-[0_40px_90px_-30px_rgba(0,0,0,0.7)] md:rounded-[34px] md:p-3">
+    <article aria-label={`Tábor ${lead.city}, ${lead.venue}`}>
       {/* město a mapa */}
-      <div className={`grid gap-2.5 md:gap-3 ${hasPoint ? `md:grid-cols-[minmax(0,1.55fr)_minmax(0,1fr)] ${compact ? 'xl:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)]' : ''}` : ''}`}>
-        <div className={`relative h-[210px] overflow-hidden rounded-[20px] md:rounded-[24px] ${mediaHeight} ${visual ? 'bg-[#2f6fc9]' : 'bg-[radial-gradient(ellipse_at_top_left,#a855f7_0%,#7c3aed_45%,#5b21b6_100%)]'}`}>
-          {visual ? (
-            <Image src={visual.photo} alt={visual.alt} fill sizes="(max-width: 767px) 100vw, 700px" className="object-cover" style={{ objectPosition: visual.focus ?? 'center' }} />
-          ) : null}
-          <div aria-hidden className="absolute inset-0 bg-gradient-to-t from-black/55 via-black/10 to-transparent" />
-          <div className={`absolute inset-x-5 bottom-5 md:inset-x-7 md:bottom-6 ${compact ? 'xl:inset-x-5 xl:bottom-5' : ''}`}>
-            <h3 className={`text-balance text-[2.5rem] font-black leading-[0.95] tracking-[-0.03em] text-white md:text-[4rem] ${compact ? 'xl:text-[2.25rem]' : ''}`}>{lead.city}</h3>
-            <p className={`mt-2 text-base font-bold text-white/90 md:text-lg ${compact ? 'xl:mt-1.5 xl:text-base' : ''}`}>{lead.venue}</p>
+      <div className={`relative isolate grid gap-3 md:gap-4 ${hasPoint ? 'md:grid-cols-[minmax(0,1.7fr)_minmax(0,1fr)]' : ''}`}>
+        {/* barva fotky se rozlije do tmy kolem */}
+        {visual ? (
+          <div aria-hidden className="pointer-events-none absolute -inset-x-6 -inset-y-10 -z-10 opacity-45 blur-3xl md:-inset-x-10">
+            <Image src={visual.photo} alt="" fill sizes="400px" className="object-cover" />
+          </div>
+        ) : null}
+
+        <div className={`relative h-[240px] overflow-hidden rounded-[26px] md:h-[380px] md:rounded-[34px] ${visual ? 'bg-[#1c2a55]' : 'bg-[radial-gradient(ellipse_at_top_left,#a855f7_0%,#7c3aed_45%,#3b1687_100%)]'}`}>
+          {visual ? <Image src={visual.photo} alt={visual.alt} fill sizes="(max-width: 767px) 100vw, 760px" className="object-cover" style={{ objectPosition: visual.focus ?? 'center' }} /> : null}
+          <div aria-hidden className="absolute inset-0 bg-gradient-to-t from-[#0B0B10]/90 via-[#0B0B10]/20 to-transparent" />
+          <div className="absolute inset-x-5 bottom-5 md:inset-x-9 md:bottom-8">
+            <h3 className="text-balance text-[2.75rem] font-black leading-[0.92] tracking-[-0.035em] text-white md:text-[5rem]">{lead.city}</h3>
+            <p className="mt-2 text-base font-bold text-white/85 md:mt-3 md:text-xl">{lead.venue}</p>
           </div>
           {visual ? (
             <a
               href={visual.creditUrl}
               target="_blank"
               rel="noreferrer"
-              className="absolute right-3 top-3 rounded bg-black/35 px-1.5 py-1 text-[11px] font-semibold leading-none text-white/90 hover:text-white"
+              className={`absolute right-3 top-3 rounded bg-black/40 px-1.5 py-1 text-[11px] font-semibold leading-none text-white/85 hover:text-white ${FOCUS}`}
             >
               {visual.credit}
             </a>
@@ -386,13 +546,13 @@ export function CampPlaceCard({ place, compact = false }: { place: CampPlace; co
         </div>
 
         {hasPoint ? (
-          <div className={`relative h-[170px] overflow-hidden rounded-[20px] md:rounded-[24px] ${mediaHeight}`}>
+          <div className="relative h-[180px] overflow-hidden rounded-[26px] md:h-[380px] md:rounded-[34px]">
             <PlaceMap lat={lead.latitude as number} lng={lead.longitude as number} venue={lead.venue} />
             <a
               href={mapHref}
               target="_blank"
               rel="noreferrer"
-              className="group absolute bottom-2.5 left-2.5 z-10 inline-flex max-w-[calc(100%-1.25rem)] items-center gap-1.5 rounded-[18px] bg-brand-ink px-3.5 py-2 text-[13px] font-extrabold leading-[1.25] text-white shadow-[0_8px_20px_rgba(23,18,32,0.3)]"
+              className={`group absolute bottom-3 left-3 z-10 inline-flex max-w-[calc(100%-1.5rem)] items-center gap-1.5 rounded-[18px] bg-white px-3.5 py-2 text-[13px] font-extrabold leading-[1.25] text-brand-ink shadow-[0_10px_26px_rgba(0,0,0,0.45)] ${FOCUS}`}
             >
               <span>{address}</span>
               <ArrowUpRight size={14} className="shrink-0 transition-transform duration-200 group-hover:-translate-y-0.5 group-hover:translate-x-0.5" />
@@ -402,68 +562,103 @@ export function CampPlaceCard({ place, compact = false }: { place: CampPlace; co
         ) : null}
       </div>
 
-      <div className="px-3.5 pb-3 pt-7 md:px-6 md:pb-4 md:pt-9">
+      <div className="px-1 pt-9 md:px-3 md:pt-12">
         {/* termíny */}
-        <ul className="divide-y divide-brand-ink/10">
+        <ul className="divide-y divide-white/10">
           {turnusy.map((product) => (
-            <TurnusRow key={product.id} product={product} alone={turnusy.length === 1} compact={compact} />
+            <TurnusRow key={product.id} product={product} alone={turnusy.length === 1} />
           ))}
         </ul>
 
         {/* co platí pro všechny termíny */}
         {dailyTime || age || group ? (
-          <dl className={`grid gap-x-10 gap-y-4 border-t border-brand-ink/10 py-6 md:py-7 sm:grid-cols-3 ${compact ? 'xl:gap-x-6' : ''}`}>
+          <dl className="grid gap-x-10 gap-y-4 border-t border-white/10 py-6 sm:grid-cols-3 md:py-7">
             {dailyTime ? <Fact label="Kdy" value={dailyTime} /> : null}
             {age ? <Fact label="Věk" value={age} /> : null}
             {group ? <Fact label="Skupina" value={group} /> : null}
           </dl>
         ) : null}
 
-        {/* podrobnosti na rozkliknutí */}
-        <div className="border-t border-brand-ink/10">
-          <button
-            type="button"
-            onClick={() => setOpen((value) => !value)}
-            aria-expanded={open}
-            aria-controls={panelId}
-            className="flex w-full items-center justify-between gap-4 pb-2 pt-5 text-left text-base font-black text-brand-ink md:pt-6"
-          >
-            {open ? 'Skrýt podrobnosti' : 'Co je v ceně, co s sebou a dokumenty'}
-            <ChevronDown size={20} className={`shrink-0 text-brand-purple transition-transform duration-200 ${open ? 'rotate-180' : ''}`} />
-          </button>
-          <AnimatePresence initial={false}>
-            {open ? (
-              <motion.div
-                key="details"
-                id={panelId}
-                initial={{ height: 0, opacity: 0 }}
-                animate={{ height: 'auto', opacity: 1 }}
-                exit={{ height: 0, opacity: 0 }}
-                transition={{ duration: 0.25, ease: EASE }}
-                className="overflow-hidden"
-              >
-                <PlaceDetails product={lead} coaches={coachesForIds(lead.coachIds ?? [])} compact={compact} />
-              </motion.div>
-            ) : null}
-          </AnimatePresence>
-        </div>
+        <PlaceInfo product={lead} coaches={coachesForIds(lead.coachIds ?? [])} />
       </div>
     </article>
   );
 }
 
-/** Obrys karty, dokud se turnusy načítají — stejný tvar, ať stránka po načtení neposkočí. */
+/* ---------- výběr města a scéna ---------- */
+
+export function CampPlaces({ places }: { places: CampPlace[] }) {
+  const uid = useId();
+  const [picked, setPicked] = useState<string | null>(null);
+
+  // Odkaz z reklamy nebo ze stránky města může rovnou otevřít své město: /tabory?mesto=olomouc
+  useEffect(() => {
+    const wanted = slug(new URLSearchParams(window.location.search).get('mesto') ?? '');
+    if (wanted) setPicked(wanted);
+  }, []);
+
+  const current = places.find((place) => place.key === picked) ?? places.find((place) => picked && slug(place.lead.city).startsWith(picked)) ?? places[0];
+  if (!current) return null;
+
+  // Dvě místa ve stejném městě se v nabídce rozliší školou.
+  const label = (place: CampPlace) => (places.filter((other) => slug(other.lead.city) === slug(place.lead.city)).length > 1 ? `${place.lead.city}, ${place.lead.venue}` : place.lead.city);
+
+  // Pod jménem města je hned vidět, kdy tábor je — rodič nemusí proklikat všechna města.
+  const when = (place: CampPlace) => {
+    const open = place.turnusy.filter((product) => !(product.capacityTotal > 0 && product.capacityCurrent >= product.capacityTotal));
+    if (open.length === 0) return 'Obsazeno';
+    if (place.turnusy.length === 1) return shortRangeLabel(place.turnusy[0].primaryMeta);
+    return `${place.turnusy.length}\u00a0${place.turnusy.length < 5 ? 'termíny' : 'termínů'}`;
+  };
+
+  return (
+    <div>
+      {places.length > 1 ? (
+        <div role="tablist" aria-label="Město tábora" className="mb-9 grid grid-cols-2 gap-x-6 gap-y-2 sm:flex sm:flex-wrap sm:gap-x-10 md:mb-12 md:gap-x-12">
+          {places.map((place) => {
+            const selected = place.key === current.key;
+            return (
+              <button
+                key={place.key}
+                type="button"
+                role="tab"
+                aria-selected={selected}
+                aria-controls={`${uid}-scena`}
+                onClick={() => setPicked(place.key)}
+                className={`group relative rounded-md pb-3.5 pt-1 text-left ${FOCUS}`}
+              >
+                <span className={`block text-xl font-black leading-tight tracking-tight transition-colors duration-200 md:text-[1.75rem] ${selected ? 'text-white' : 'text-white/70 group-hover:text-white'}`}>{label(place)}</span>
+                <span className={`mt-1 block text-[13px] font-bold leading-5 transition-colors duration-200 md:text-[15px] ${selected ? 'text-white/85' : 'text-white/70'}`}>{when(place)}</span>
+                {selected ? <motion.span layoutId={`${uid}-mesto`} className="absolute inset-x-0 bottom-0 h-1 rounded-full bg-gradient-to-r from-[#C084FC] via-[#F12BB3] to-[#FFB21A]" transition={{ duration: 0.25, ease: EASE }} /> : null}
+              </button>
+            );
+          })}
+        </div>
+      ) : null}
+
+      <div id={`${uid}-scena`} role={places.length > 1 ? 'tabpanel' : undefined}>
+        <AnimatePresence mode="wait" initial={false}>
+          <motion.div key={current.key} initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} transition={{ duration: 0.2, ease: EASE }}>
+            <PlaceStage place={current} />
+          </motion.div>
+        </AnimatePresence>
+      </div>
+    </div>
+  );
+}
+
+/** Obrys scény, dokud se turnusy načítají — stejný tvar, ať stránka po načtení neposkočí. */
 export function CampPlaceSkeleton() {
   return (
-    <div aria-hidden className="rounded-[28px] bg-brand-paper p-2.5 md:rounded-[34px] md:p-3">
-      <div className="grid gap-2.5 md:grid-cols-[minmax(0,1.55fr)_minmax(0,1fr)] md:gap-3">
-        <div className="h-[210px] animate-pulse rounded-[20px] bg-brand-ink/10 md:h-[300px] md:rounded-[24px]" />
-        <div className="h-[170px] animate-pulse rounded-[20px] bg-brand-ink/[0.07] md:h-[300px] md:rounded-[24px]" />
+    <div aria-hidden>
+      <div className="grid gap-3 md:grid-cols-[minmax(0,1.7fr)_minmax(0,1fr)] md:gap-4">
+        <div className="h-[240px] animate-pulse rounded-[26px] bg-white/[0.07] md:h-[380px] md:rounded-[34px]" />
+        <div className="h-[180px] animate-pulse rounded-[26px] bg-white/[0.05] md:h-[380px] md:rounded-[34px]" />
       </div>
-      <div className="px-3.5 pb-6 pt-7 md:px-6 md:pt-9">
-        <div className="h-9 w-64 max-w-full animate-pulse rounded-xl bg-brand-ink/10" />
-        <div className="mt-3 h-5 w-32 animate-pulse rounded-lg bg-brand-ink/[0.07]" />
-        <div className="mt-8 h-14 w-full animate-pulse rounded-full bg-brand-ink/[0.07] md:w-72" />
+      <div className="px-1 pt-9 md:px-3 md:pt-12">
+        <div className="h-10 w-72 max-w-full animate-pulse rounded-xl bg-white/[0.07]" />
+        <div className="mt-3 h-5 w-32 animate-pulse rounded-lg bg-white/[0.05]" />
+        <div className="mt-10 h-14 w-full animate-pulse rounded-full bg-white/[0.05] md:w-72" />
       </div>
     </div>
   );

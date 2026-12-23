@@ -1,11 +1,11 @@
 'use client';
 
 import { AnimatePresence, motion, useReducedMotion, useScroll, useTransform } from 'framer-motion';
-import { ArrowDown, ArrowRight, ChevronDown, Star } from 'lucide-react';
+import { ArrowDown, ArrowRight, ChevronDown } from 'lucide-react';
 import Link from 'next/link';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 
-import { CampPlaceCard, CampPlaceSkeleton, groupCampsByPlace } from '@/components/camp-turnus';
+import { CampPlaces, CampPlaceSkeleton, groupCampsByPlace } from '@/components/camp-turnus';
 import { HeroTitle } from '@/components/page-hero';
 import { SubpageCta } from '@/components/subpage-cta';
 import { useAdminCreatedProducts } from '@/lib/admin-created-products';
@@ -16,8 +16,8 @@ import { campSchedule } from '@shared/content';
  * „připravujeme" — zbytek stránky vysvětluje, jak tábor funguje, takže má smysl
  * i mimo sezónu.
  *
- * Z táborů je na stránce jen video v úvodu. Fotky z táborů sem nepatří a kartu
- * turnusu vede město (David 23. 12. 2026) — viz `camp-turnus.tsx`.
+ * Z táborů je na stránce jen video v úvodu. Fotky z táborů sem nepatří a nabídku
+ * vede město (David 24. 12. 2026) — viz `camp-turnus.tsx`.
  */
 
 const EASE = [0.22, 1, 0.36, 1] as const;
@@ -27,18 +27,29 @@ function useHasCamps() {
   return { hasCamps: products.some((product) => product.type === 'Tabor'), loading };
 }
 
-/* ---------- úvod: nadpis a video ---------- */
+/* ---------- úvod: nadpis přes video, které se rozpouští do tmy ---------- */
 
+const FILM = '/tabory/minule-tabory.mp4';
+const FILM_POSTER = '/tabory/minule-tabory-poster.jpg';
+
+/**
+ * Video není v okně: okraje má rozpuštěné do tmy (třída `camp-film` v globals.css)
+ * a jeho barvy se rozlévají do okolí. Záři kreslí plátno o pár pixelech, na které
+ * se několikrát za vteřinu překreslí aktuální snímek — prohlížeč ho při zvětšení
+ * rozmaže sám. Na telefonu je video přes celou šířku a nadpis leží přes něj.
+ */
 export function CampHero() {
   const reduced = useReducedMotion();
   const { hasCamps } = useHasCamps();
   const sectionRef = useRef<HTMLElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const glowRef = useRef<HTMLCanvasElement | null>(null);
   const { scrollYProgress } = useScroll({ target: sectionRef, offset: ['start start', 'end start'] });
   const y = useTransform(scrollYProgress, [0, 1], [0, reduced ? 0 : 70]);
   const opacity = useTransform(scrollYProgress, [0, 0.9], [1, reduced ? 1 : 0]);
+  const filmY = useTransform(scrollYProgress, [0, 1], [0, reduced ? 0 : -50]);
 
-  // Video hraje jen na obrazovce; kdo má omezený pohyb, pustí si ho sám ovladačem.
+  // Video hraje jen na obrazovce. Kdo má omezený pohyb, vidí jeho úvodní snímek.
   useEffect(() => {
     const video = videoRef.current;
     if (!video || reduced) return undefined;
@@ -47,26 +58,71 @@ export function CampHero() {
         if (entry.isIntersecting) video.play().catch(() => {});
         else video.pause();
       },
-      { threshold: 0.35 },
+      { threshold: 0.2 },
     );
     observer.observe(video);
     return () => observer.disconnect();
   }, [reduced]);
 
+  // Záře kolem videa (jen na širokých obrazovkách — na telefonu je plátno skryté a nekreslí se).
+  useEffect(() => {
+    const video = videoRef.current;
+    const canvas = glowRef.current;
+    const ctx = canvas?.getContext('2d');
+    if (!video || !canvas || !ctx) return undefined;
+    const shown = () => canvas.offsetParent !== null;
+
+    const poster = new window.Image();
+    poster.onload = () => {
+      if (shown() && video.readyState < 2) ctx.drawImage(poster, 0, 0, canvas.width, canvas.height);
+    };
+    poster.src = FILM_POSTER;
+
+    // Nový snímek se do starého jen přimíchá, takže se barvy přelévají a neskáčou.
+    const timer = window.setInterval(() => {
+      if (video.paused || video.readyState < 2 || !shown()) return;
+      ctx.globalAlpha = 0.35;
+      ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+    }, 140);
+    return () => window.clearInterval(timer);
+  }, []);
+
   return (
-    <section ref={sectionRef} className="relative overflow-hidden bg-[#0B0B10] pt-32 md:pt-40">
-      <div className="section-shell grid gap-10 pb-16 lg:grid-cols-[minmax(0,1fr)_auto] lg:items-end lg:gap-14 lg:pb-24">
+    <section ref={sectionRef} className="relative isolate overflow-hidden bg-[#0B0B10]">
+      {/* záře */}
+      <div aria-hidden className="camp-glow pointer-events-none absolute inset-0 -z-10 hidden lg:block">
+        <canvas ref={glowRef} width={24} height={40} className="absolute inset-y-0 right-0 h-full w-[88%] opacity-55 blur-3xl saturate-150" />
+      </div>
+
+      {/* video */}
+      <motion.div style={{ y: filmY }} className="absolute inset-x-0 top-0 -z-10 h-[76svh] lg:inset-y-0 lg:left-auto lg:right-[max(0px,calc((100vw-1180px)/2-56px))] lg:h-auto lg:w-[min(47vw,640px)]">
+        {/* Úvodní snímek je vidět hned, i než se načte skript — rozsvícení řeší CSS (`camp-film`). */}
+        <video
+          ref={videoRef}
+          src={FILM}
+          poster={FILM_POSTER}
+          aria-label="Krátké video z příměstského tábora Team VYS: hry na louce, balancování a záběry areálu shora"
+          muted
+          loop
+          playsInline
+          preload="none"
+          className="camp-film h-full w-full object-cover"
+        />
+      </motion.div>
+
+      <div className="section-shell flex min-h-[94svh] flex-col justify-end pb-10 pt-32 lg:min-h-[min(100svh,860px)] lg:justify-center lg:pb-16 lg:pt-36">
         <motion.div style={{ y, opacity }}>
           <HeroTitle
             title="Parkour tábor plný pohybu, her a výzev"
             accent="her a výzev"
-            className="max-w-[13ch] text-balance text-[clamp(2.6rem,11.5vw,4.75rem)] font-black leading-[0.98] tracking-[-0.035em] text-white xl:text-[6rem]"
+            className="max-w-[13ch] text-balance text-[clamp(2.6rem,11.5vw,4.75rem)] font-black leading-[0.98] tracking-[-0.035em] text-white [text-shadow:0_2px_30px_rgba(11,11,16,0.55)] xl:text-[6rem]"
           />
+          <p className="mt-6 max-w-[26rem] text-pretty text-[17px] font-semibold leading-7 text-white/85 md:text-xl md:leading-8">Pět dní parkouru, her a výletu s&nbsp;trenéry Team&nbsp;VYS.</p>
           <motion.div
             initial={false}
             animate={{ opacity: hasCamps ? 1 : 0, y: hasCamps ? 0 : 8 }}
             transition={{ duration: 0.25, ease: EASE }}
-            className="mt-9 h-14"
+            className="mt-8 h-14"
             aria-hidden={!hasCamps}
           >
             <a
@@ -74,55 +130,30 @@ export function CampHero() {
               tabIndex={hasCamps ? undefined : -1}
               className={`group inline-flex h-14 items-center gap-2 rounded-full bg-white px-7 text-[15px] font-black text-[#0B0B10] transition-transform duration-200 hover:-translate-y-0.5 ${hasCamps ? '' : 'pointer-events-none'}`}
             >
-              Vybrat turnus
+              Termíny a ceny
               <ArrowDown size={18} className="transition-transform duration-200 group-hover:translate-y-0.5" />
             </a>
           </motion.div>
+          {/* Na telefonu jede popisek s nadpisem, na počítači sedí pod videem. */}
+          <p className="mt-7 text-[13px] font-semibold leading-5 text-white/70 lg:hidden">Záběry z našeho minulého tábora.</p>
         </motion.div>
-
-        <motion.figure
-          initial={reduced ? false : { opacity: 0, y: 24 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.7, delay: 0.35, ease: EASE }}
-          className="w-full lg:w-[330px] xl:w-[360px]"
-        >
-          <div className="relative aspect-[4/5] overflow-hidden rounded-[28px] bg-white/5 sm:aspect-[16/10] lg:aspect-[9/16] lg:rounded-[32px]">
-            <video
-              ref={videoRef}
-              src="/tabory/minule-tabory.mp4"
-              poster="/tabory/minule-tabory-poster.jpg"
-              aria-label="Krátké video z příměstského tábora Team VYS: hry na louce, balancování a záběry areálu shora"
-              muted
-              loop
-              playsInline
-              controls={Boolean(reduced)}
-              preload="none"
-              className="h-full w-full object-cover"
-            />
-          </div>
-          <figcaption className="mt-3 text-[13px] font-semibold leading-5 text-white/70">Záběry z našeho minulého tábora.</figcaption>
-        </motion.figure>
+        <p className="absolute bottom-7 right-[max(1.5rem,calc((100vw-1180px)/2+1.5rem))] hidden text-[13px] font-semibold leading-5 text-white/70 lg:block">Záběry z našeho minulého tábora.</p>
       </div>
     </section>
   );
 }
 
-/* ---------- nabídka: karta pro každé místo, nebo „připravujeme" ---------- */
+/* ---------- nabídka: scéna města s termíny, nebo „připravujeme" ---------- */
 
 export function CampOffer() {
   const { products, loading } = useAdminCreatedProducts();
   const places = useMemo(() => groupCampsByPlace(products), [products]);
 
   if (places.length > 0 || loading) {
-    const many = places.length > 1;
     return (
-      <section id="turnusy" className="section-shell scroll-mt-24 pb-20 md:pb-32">
-        <h2 className="text-3xl font-black tracking-tight text-white md:text-6xl">Vyber si turnus</h2>
-        <p className="mt-3 max-w-xl text-base font-medium leading-7 text-white/70 md:text-lg">Přihlášku i platbu kartou vyřídíš v aplikaci Team VYS.</p>
-        {/* Jedno místo = jedna karta přes celou šířku. Víc míst stojí od šířky 1280 px po dvou vedle sebe. */}
-        <div className={`mt-8 grid gap-5 md:mt-12 ${many ? 'xl:grid-cols-2 xl:items-start' : ''}`}>
-          {places.length === 0 ? <CampPlaceSkeleton /> : places.map((place) => <CampPlaceCard key={place.key} place={place} compact={many} />)}
-        </div>
+      <section id="turnusy" className="section-shell scroll-mt-24 pb-24 pt-6 md:pb-36 md:pt-10">
+        <h2 className="text-3xl font-black tracking-tight text-white md:text-6xl">{places.length > 1 ? 'Vyber si město' : 'Kde a kdy'}</h2>
+        <div className="mt-8 md:mt-12">{places.length === 0 ? <CampPlaceSkeleton /> : <CampPlaces places={places} />}</div>
       </section>
     );
   }
@@ -394,27 +425,6 @@ export function CampDay() {
         <p className="mt-7 max-w-xl px-4 text-[15px] font-medium leading-6 text-white/70 md:px-6 md:text-base md:leading-7">
           Jeden den v týdnu je místo tréninku výlet. Podrobný program svého turnusu najdeš před táborem v aplikaci Team VYS mezi dokumenty tábora.
         </p>
-      </div>
-    </div>
-  );
-}
-
-/* ---------- co je v ceně: velký jezdící pás ---------- */
-
-// Drží se toho, co má tábor v adminu v poli „V ceně". Nic, co neplatí, sem nepsat.
-const INCLUDED = ['Obědy v restauraci', 'Dvě svačiny denně', 'Pitný režim', 'Jednodenní výlet', 'Táborové tričko', 'Tréninky s trenéry'];
-
-export function CampIncluded() {
-  const row = [...INCLUDED, ...INCLUDED];
-  return (
-    <div className="relative overflow-hidden py-2 [mask-image:linear-gradient(90deg,transparent,#000_10%,#000_90%,transparent)]">
-      <div className="camp-marquee flex w-max items-center gap-8 md:gap-12">
-        {row.map((label, i) => (
-          <span key={`${label}-${i}`} className="flex items-center gap-8 whitespace-nowrap text-4xl font-black tracking-tight text-white md:gap-12 md:text-7xl">
-            {label}
-            <Star size={28} className="shrink-0 fill-[#FFB21A] text-[#FFB21A] md:h-10 md:w-10" />
-          </span>
-        ))}
       </div>
     </div>
   );
