@@ -27,21 +27,24 @@ function useHasCamps() {
   return { hasCamps: products.some((product) => product.type === 'Tabor'), loading };
 }
 
-/* ---------- úvod: stěna z videa přes celou šířku, nadpis leží přes ni ---------- */
+/* ---------- úvod: nadpis na čisté tmavé ploše, vedle něj (na telefonu nad ním) stěna z videa ---------- */
 
-const FILM = '/tabory/minule-tabory.mp4';
-const FILM_POSTER = '/tabory/minule-tabory-poster.jpg';
+const FILM = '/tabory/tabor-uvod.mp4';
+const FILM_POSTER = '/tabory/tabor-uvod.jpg';
 
-// Kolik pruhů videa stojí vedle sebe: telefon 1, tablet 2, počítač 3, široký monitor 4.
-const STRIPS = ['', 'hidden sm:block', 'hidden lg:block', 'hidden 2xl:block'];
+// Kolik pruhů videa stojí vedle sebe: telefon 1, tablet 3 (pás nad nadpisem), počítač 2 (vpravo od nadpisu),
+// velmi široký monitor 3.
+const STRIPS = ['', 'hidden sm:block', 'hidden sm:block lg:hidden min-[2200px]:block'];
 
 /**
- * Video z tábora je natočené na výšku a má jen 720 × 1280 bodů. Roztažené přes půl
- * obrazovky bylo neostré, a rozpuštěné okraje to ještě zhoršily (David 24. 12. 2026:
- * „nelíbí se mi, jak je to video rozmazané"). Proto stěna: několik úzkých pruhů vedle
- * sebe, v každém totéž video posunuté o kus dál — hry na louce, běh, balancování,
- * záběry shora jsou vidět najednou a každý pruh je ostrý. Hrany jsou rovné, nic se nerozmazává.
- * Na telefonu je pruh jeden, přes celou šířku, a nadpis leží přes jeho spodní část.
+ * Text nikdy neleží přes video (David 24. 12. 2026: „ten text se mi pořád špatně čte přes to video").
+ * Nadpis stojí na čisté tmavé ploše a video je vedle něj (počítač), nebo nad ním (telefon, tablet).
+ * Přes video není žádné ztmavení ani přechod do tmy, hrany jsou rovné.
+ *
+ * Video je sestřih z původního záběru 1080 × 1920 (14 s, 25 snímků/s), jen záběry přímo z tábora. Dřívější verze byla zmenšená
+ * na 720 × 1280 a třikrát překódovaná, proto vypadala nekvalitně. Ani tohle neroztahovat přes víc než
+ * asi 540 bodů šířky: stojí jako úzké ostré pruhy vedle sebe, v každém totéž video posunuté o kus dál,
+ * takže je vidět víc chvil z tábora najednou.
  */
 export function CampHero() {
   const reduced = useReducedMotion();
@@ -115,63 +118,59 @@ export function CampHero() {
 
   return (
     <section ref={sectionRef} className="relative isolate overflow-hidden bg-[#0B0B10]">
-      {/* stěna z videa */}
-      <div className="absolute inset-x-0 top-0 -z-10 grid h-[76svh] grid-cols-1 gap-[3px] sm:inset-y-0 sm:h-auto sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4">
-        {STRIPS.map((visibility, i) => (
-          <div key={visibility || 'first'} className={`relative overflow-hidden bg-[#15121f] ${visibility}`}>
-            <video
-              ref={(element) => {
-                stripRefs.current[i] = element;
-              }}
-              src={FILM}
-              poster={i === 0 ? FILM_POSTER : undefined}
-              aria-label={i === 0 ? 'Krátké video z příměstského tábora Team VYS: hry na louce, běh na dráze, balancování a záběry areálu shora' : undefined}
-              aria-hidden={i === 0 ? undefined : true}
-              muted
-              loop
-              playsInline
-              preload="none"
-              className={`h-full w-full object-cover ${i === 0 ? 'camp-wall-first' : `transition-opacity duration-700 ease-out ${lit[i] ? 'opacity-100' : 'opacity-0'}`}`}
-            />
+      <div className="flex flex-col lg:grid lg:min-h-[min(100svh,860px)] lg:grid-cols-[minmax(0,1fr)_45vw] lg:pl-[max(16px,calc((100vw-1180px)/2))] xl:grid-cols-[minmax(0,1fr)_42vw]">
+        {/* stěna z videa: telefon a tablet nahoře přes celou šířku, počítač vpravo přes celou výšku úvodu */}
+        <div className="relative h-[50svh] max-h-[560px] min-h-[300px] sm:h-[52svh] sm:max-h-[640px] lg:order-2 lg:h-auto lg:max-h-none lg:min-h-0">
+          <div className="absolute inset-0 grid grid-cols-1 gap-[3px] sm:grid-cols-3 lg:grid-cols-2 min-[2200px]:grid-cols-3">
+            {STRIPS.map((visibility, i) => (
+              <div key={visibility || 'first'} className={`relative overflow-hidden bg-[#15121f] ${visibility}`}>
+                <video
+                  ref={(element) => {
+                    stripRefs.current[i] = element;
+                  }}
+                  src={FILM}
+                  poster={i === 0 ? FILM_POSTER : undefined}
+                  aria-label={i === 0 ? 'Krátké video z příměstského tábora Team VYS: hry na louce, salta na nafukovací dráze, balancování a běh na dráze' : undefined}
+                  aria-hidden={i === 0 ? undefined : true}
+                  muted
+                  loop
+                  playsInline
+                  preload="none"
+                  className={`h-full w-full object-cover ${i === 0 ? 'camp-wall-first' : `transition-opacity duration-700 ease-out ${lit[i] ? 'opacity-100' : 'opacity-0'}`}`}
+                />
+              </div>
+            ))}
           </div>
-        ))}
-      </div>
+        </div>
 
-      {/* Ztmavení pod text. Telefon: video mizí dolů do stránky. Širší obrazovka: tma zleva (nadpis) a zdola (přechod do stránky). */}
-      <div aria-hidden className="pointer-events-none absolute inset-x-0 top-0 -z-10 h-[76svh] bg-[linear-gradient(to_bottom,rgba(11,11,16,0.5)_0%,rgba(11,11,16,0)_18%,rgba(11,11,16,0)_44%,rgba(11,11,16,0.72)_68%,#0B0B10_95%)] sm:hidden" />
-      {/* Tablet má jen dva pásy a nadpis přes skoro celou šířku — ztmavení tam musí být slabší, jinak levý pás zmizí. */}
-      <div aria-hidden className="pointer-events-none absolute inset-0 -z-10 hidden bg-[linear-gradient(90deg,rgba(11,11,16,0.52)_0%,rgba(11,11,16,0.38)_45%,rgba(11,11,16,0.1)_80%,rgba(11,11,16,0.04)_100%)] sm:block lg:hidden" />
-      <div aria-hidden className="pointer-events-none absolute inset-0 -z-10 hidden bg-[linear-gradient(90deg,rgba(11,11,16,0.88)_0%,rgba(11,11,16,0.72)_32%,rgba(11,11,16,0.3)_60%,rgba(11,11,16,0.04)_100%)] lg:block" />
-      <div aria-hidden className="pointer-events-none absolute inset-0 -z-10 hidden bg-[linear-gradient(to_top,#0B0B10_0%,rgba(11,11,16,0.6)_14%,rgba(11,11,16,0)_40%,rgba(11,11,16,0)_76%,rgba(11,11,16,0.55)_100%)] sm:block" />
-
-      <div className="section-shell flex min-h-[94svh] flex-col justify-end pb-10 pt-32 sm:min-h-[min(92svh,820px)] sm:pb-14 lg:min-h-[min(100svh,860px)] lg:pb-20 lg:pt-36">
-        <motion.div style={{ y, opacity }}>
-          <HeroTitle
-            title="Parkour tábor plný pohybu, her a výzev"
-            accent="her a výzev"
-            className="max-w-[13ch] text-balance text-[clamp(2.6rem,11.5vw,4.75rem)] font-black leading-[0.98] tracking-[-0.035em] text-white [text-shadow:0_2px_30px_rgba(11,11,16,0.55)] xl:text-[6rem]"
-          />
-          <p className="mt-6 max-w-[26rem] text-pretty text-[17px] font-semibold leading-7 text-white/85 md:text-xl md:leading-8">Pět dní parkouru, her a výletu s&nbsp;trenéry Team&nbsp;VYS.</p>
-          <motion.div
-            initial={false}
-            animate={{ opacity: hasCamps ? 1 : 0, y: hasCamps ? 0 : 8 }}
-            transition={{ duration: 0.25, ease: EASE }}
-            className="mt-8 h-14"
-            aria-hidden={!hasCamps}
-          >
-            <a
-              href="#turnusy"
-              tabIndex={hasCamps ? undefined : -1}
-              className={`group inline-flex h-14 items-center gap-2 rounded-full bg-white px-7 text-[15px] font-black text-[#0B0B10] transition-transform duration-200 hover:-translate-y-0.5 ${hasCamps ? '' : 'pointer-events-none'}`}
+        {/* nadpis: vlastní tmavá plocha, nic pod ním neběží */}
+        <div className="px-5 pb-10 pt-8 sm:px-4 sm:pb-14 sm:pt-10 lg:order-1 lg:flex lg:flex-col lg:justify-center lg:pb-14 lg:pl-0 lg:pr-10 lg:pt-32">
+          <motion.div style={{ y, opacity }}>
+            <HeroTitle
+              title="Parkour tábor plný pohybu, her a výzev"
+              accent="her a výzev"
+              className="max-w-[13ch] text-balance text-[clamp(2.6rem,11.5vw,4.75rem)] font-black leading-[0.98] tracking-[-0.035em] text-white lg:text-[clamp(4rem,6.6vw,6rem)] xl:text-[clamp(5.25rem,7vw,6rem)]"
+            />
+            <p className="mt-6 max-w-[26rem] text-pretty text-[17px] font-semibold leading-7 text-white/85 md:text-xl md:leading-8">Pět dní parkouru, her a výletu s&nbsp;trenéry Team&nbsp;VYS.</p>
+            <motion.div
+              initial={false}
+              animate={{ opacity: hasCamps ? 1 : 0, y: hasCamps ? 0 : 8 }}
+              transition={{ duration: 0.25, ease: EASE }}
+              className="mt-8 h-14"
+              aria-hidden={!hasCamps}
             >
-              Termíny a ceny
-              <ArrowDown size={18} className="transition-transform duration-200 group-hover:translate-y-0.5" />
-            </a>
+              <a
+                href="#turnusy"
+                tabIndex={hasCamps ? undefined : -1}
+                className={`group inline-flex h-14 items-center gap-2 rounded-full bg-white px-7 text-[15px] font-black text-[#0B0B10] transition-transform duration-200 hover:-translate-y-0.5 ${hasCamps ? '' : 'pointer-events-none'}`}
+              >
+                Termíny a ceny
+                <ArrowDown size={18} className="transition-transform duration-200 group-hover:translate-y-0.5" />
+              </a>
+            </motion.div>
+            <p className="mt-7 text-[13px] font-semibold leading-5 text-white/70">Záběry z našeho minulého tábora.</p>
           </motion.div>
-          {/* Na telefonu jede popisek s nadpisem, na širší obrazovce sedí v rohu videa. */}
-          <p className="mt-7 text-[13px] font-semibold leading-5 text-white/70 sm:hidden">Záběry z našeho minulého tábora.</p>
-        </motion.div>
-        <p className="absolute bottom-6 right-[max(1.25rem,calc((100vw-1180px)/2))] hidden text-[13px] font-semibold leading-5 text-white/80 [text-shadow:0_1px_10px_rgba(11,11,16,0.9)] sm:block">Záběry z našeho minulého tábora.</p>
+        </div>
       </div>
     </section>
   );

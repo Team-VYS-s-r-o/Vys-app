@@ -184,13 +184,16 @@ Next.js 15.5, React 19, App Router, Tailwind, framer-motion, Leaflet.
 - **Nákupy tu nejsou** — rodiče kupují v appce. Checkout routy jsou legacy.
 - **`/tabory`** (přestavěno 24. 12. 2026, třetí kolo týž den): sekce jsou v `camp-sections.tsx`, nabídka v `camp-turnus.tsx`,
   mapa v `camp-map.tsx`.
-  **Úvod:** video z minulého tábora (`public/tabory/minule-tabory.mp4`) je natočené na výšku a má jen 720 × 1280 bodů —
-  roztažené ani s rozpuštěnými okraji nesmí být (bylo neostré). Stojí proto jako stěna úzkých pruhů přes celou šířku
-  (telefon 1, tablet 2, počítač 3, široký monitor 4), každý pruh je totéž video posunuté v čase; nadpis leží přes ni.
-  Fotky z táborů na stránce nejsou.
+  **Úvod (od 24. 12. 2026, čtvrté kolo):** text nikdy neleží přes video — nadpis stojí na čisté tmavé ploše a video
+  je vedle něj (počítač: dva pruhy vpravo přes celou výšku), nebo nad ním (telefon jeden pruh, tablet tři). Přes video
+  není žádné ztmavení ani přechod, hrany jsou rovné. Video `public/tabory/tabor-uvod.mp4` (1080 × 1920, 14 s,
+  25 snímků/s, 6 MB) je sestřih z původního záběru z Facebooku Team VYS, jen záběry přímo z tábora (bez trampolínového
+  parku, bez dětí bez trička). Dřívější `minule-tabory.mp4` bylo zmenšené na 720 × 1280 a třikrát překódované, proto
+  vypadalo nekvalitně. Ani nové video neroztahovat přes víc než asi 540 bodů šířky — proto pruhy, v každém totéž video
+  posunuté v čase. Fotky z táborů na stránce nejsou.
   **Nabídka:** turnusy se berou z publikovaných produktů typu `Tábor` a skládají se **podle místa** (město + škola).
-  Vlevo posuvný pás karet měst (fotka, jméno, škola, termín; jde táhnout prstem i šipkami), vpravo tmavá mapa
-  **všech měst** (Leaflet). Město se dvěma a více turnusy má na mapě číslo u loga a „2 turnusy", na kartě obě data
+  Vlevo posuvný pás karet měst (fotka, jméno, škola, termín; jde táhnout prstem i šipkami), vpravo světlá mapa
+  **všech měst** (Leaflet, stejné dlaždice jako mapa kroužků; tmavě přebarvená nešla přečíst, nevracet). Město se dvěma a více turnusy má na mapě číslo u loga a „2 turnusy", na kartě obě data
   a pod kartou řádky „1. turnus", „2. turnus". Klik na město v mapě ho vybere a mapa přiblíží školu; tlačítko
   „Všechna města" ji vrátí na přehled, „Ukázat školu" přiblíží školu vybraného města. Pod tím turnusy vybraného
   města (datum, cena, volná místa jednou větou, tlačítko do appky), tři údaje (kdy, věk, skupina) a čtyři záložky:

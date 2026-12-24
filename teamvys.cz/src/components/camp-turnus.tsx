@@ -647,7 +647,7 @@ export function CampPlaces({ places }: { places: CampPlace[] }) {
         {/* mapa všech měst */}
         {mapPins.length > 0 ? (
           <div className="order-3 lg:order-2">
-            <div ref={mapBoxRef} className="relative isolate h-[260px] scroll-mt-28 overflow-hidden rounded-[26px] bg-[#15121f] md:h-[340px] md:rounded-[34px] lg:h-[440px]">
+            <div ref={mapBoxRef} className="relative isolate h-[260px] scroll-mt-28 overflow-hidden rounded-[26px] bg-[#F4F1FA] md:h-[340px] md:rounded-[34px] lg:h-[440px]">
               <CampMap
                 pins={mapPins}
                 activeKey={hasPin ? current.key : null}
@@ -667,7 +667,7 @@ export function CampPlaces({ places }: { places: CampPlace[] }) {
                     setMode('all');
                     setRecenter((value) => value + 1);
                   }}
-                  className={`absolute right-3 top-3 z-[500] inline-flex h-10 items-center rounded-full bg-white px-4 text-[13px] font-extrabold text-brand-ink shadow-[0_10px_26px_rgba(0,0,0,0.45)] transition-transform duration-200 active:scale-[0.97] ${FOCUS}`}
+                  className={`absolute right-3 top-3 z-[500] inline-flex h-10 items-center rounded-full bg-brand-ink px-4 text-[13px] font-extrabold text-white shadow-[0_10px_24px_rgba(23,18,32,0.3)] transition-transform duration-200 active:scale-[0.97] ${FOCUS}`}
                 >
                   Všechna města
                 </button>
@@ -682,7 +682,7 @@ export function CampPlaces({ places }: { places: CampPlace[] }) {
                     animate={{ opacity: 1, y: 0 }}
                     exit={{ opacity: 0 }}
                     transition={{ duration: 0.2, ease: EASE }}
-                    className={`absolute bottom-3 left-3 z-[500] inline-flex h-10 items-center rounded-full bg-white px-4 text-[13px] font-extrabold text-brand-ink shadow-[0_10px_26px_rgba(0,0,0,0.45)] ${FOCUS}`}
+                    className={`absolute bottom-3 left-3 z-[500] inline-flex h-10 items-center rounded-full bg-brand-ink px-4 text-[13px] font-extrabold text-white shadow-[0_10px_24px_rgba(23,18,32,0.3)] ${FOCUS}`}
                   >
                     Ukázat školu
                   </motion.button>
@@ -697,8 +697,9 @@ export function CampPlaces({ places }: { places: CampPlace[] }) {
                     animate={{ opacity: 1, y: 0 }}
                     exit={{ opacity: 0 }}
                     transition={{ duration: 0.2, ease: EASE }}
-                    className={`group absolute bottom-3 left-3 z-[500] inline-flex max-w-[calc(100%-1.5rem)] items-center gap-1.5 rounded-[18px] bg-white px-3.5 py-2 text-[13px] font-extrabold leading-[1.25] text-brand-ink shadow-[0_10px_26px_rgba(0,0,0,0.45)] ${FOCUS}`}
+                    className={`group absolute bottom-9 left-3 z-[500] inline-flex max-w-[calc(100%-1.5rem)] items-center gap-1.5 rounded-[18px] bg-brand-ink px-3.5 py-2 text-[13px] font-extrabold leading-[1.25] text-white shadow-[0_10px_24px_rgba(23,18,32,0.3)] min-[641px]:bottom-3 ${FOCUS}`}
                   >
+                    {/* Na telefonu stojí adresa nad řádkem s autory mapy, jinak by ho zakryla. */}
                     <span>{address}</span>
                     <ArrowUpRight size={14} aria-hidden className="shrink-0 transition-transform duration-200 group-hover:-translate-y-0.5 group-hover:translate-x-0.5" />
                     <span className="sr-only">, otevřít v mapách</span>

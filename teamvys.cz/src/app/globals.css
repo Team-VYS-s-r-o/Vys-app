@@ -300,8 +300,8 @@ a {
   from { transform: translateX(0); }
   to { transform: translateX(-50%); }
 }
-/* Úvod stránky Tábory: stěna z pruhů téhož videa přes celou šířku, každý pruh hraje jinou chvíli.
-   Video je natočené na výšku (720 × 1280): v užším pruhu je ostré, roztažené přes půl obrazovky bylo rozmazané.
+/* Úvod stránky Tábory: stěna z pruhů téhož videa vedle nadpisu (na telefonu nad ním), každý pruh hraje jinou chvíli.
+   Video je natočené na výšku (1080 × 1920): v užším pruhu je ostré, roztažené přes půl obrazovky by bylo rozmazané.
    První pruh má úvodní snímek a je vidět hned, i než se načte skript — proto jeho rozsvícení řeší CSS. */
 .camp-wall-first {
   animation: camp-wall-in 0.9s cubic-bezier(0.22, 1, 0.36, 1) both;
