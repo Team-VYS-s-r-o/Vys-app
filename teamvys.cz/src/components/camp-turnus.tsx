@@ -59,6 +59,41 @@ const CITY_VISUALS: Record<string, CityVisual> = {
     creditUrl: 'https://commons.wikimedia.org/wiki/File:Prost%C4%9Bjov_-_radnice.jpg',
     focus: 'center 65%',
   },
+  brandys: {
+    photo: '/mesta/brandys.jpg',
+    alt: 'Zámek v Brandýse nad Labem s věží a červenou střechou',
+    credit: 'Foto: SchiDD, CC BY-SA 4.0, oříznuto',
+    creditUrl: 'https://commons.wikimedia.org/wiki/File:Brandeis-Schloss2.jpg',
+    focus: '12% center',
+  },
+  jesenik: {
+    photo: '/mesta/jesenik.jpg',
+    alt: 'Radnice s věží na Masarykově náměstí v Jeseníku',
+    credit: 'Foto: Ajemmirek, CC BY-SA 4.0, oříznuto',
+    creditUrl: 'https://commons.wikimedia.org/wiki/File:Jesen%C3%ADk-radnice.JPG',
+    focus: 'center top',
+  },
+  olomouc: {
+    photo: '/mesta/olomouc.jpg',
+    alt: 'Radnice na Horním náměstí v Olomouci proti modré obloze',
+    credit: 'Foto: Scotch Mist, CC BY-SA 4.0, oříznuto',
+    creditUrl: 'https://commons.wikimedia.org/wiki/File:Olomouc_24.jpg',
+    focus: 'right top',
+  },
+  sumperk: {
+    photo: '/mesta/sumperk.jpg',
+    alt: 'Radnice s věží na náměstí Míru v Šumperku',
+    credit: 'Foto: Vlach Pavel, CC BY-SA 4.0, oříznuto',
+    creditUrl: 'https://commons.wikimedia.org/wiki/File:%C5%A0umperk_(21).jpg',
+    focus: 'center top',
+  },
+  vyskov: {
+    photo: '/mesta/vyskov.jpg',
+    alt: 'Věž radnice a morový sloup na Masarykově náměstí ve Vyškově',
+    credit: 'Foto: Karel Frydrýšek, CC BY-SA 4.0, oříznuto',
+    creditUrl: 'https://commons.wikimedia.org/wiki/File:Masarykovo_n%C3%A1m%C4%9Bst%C3%AD,_Vy%C5%A1kov,_okres_Vy%C5%A1kov.jpg',
+    focus: 'center 8%',
+  },
 };
 
 function slug(value: string) {
