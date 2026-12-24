@@ -301,19 +301,34 @@ function PlaceInfo({ product, coaches }: { product: ParentProduct; coaches: Publ
       id: 'prihlaska',
       label: 'Jak se přihlásit',
       body: (
-        <ol className="grid gap-x-10 gap-y-7 md:grid-cols-3">
-          {SIGNUP_STEPS.map((step, i) => (
-            <li key={step.title} className="flex gap-4">
-              <span aria-hidden className="bg-gradient-to-br from-[#C084FC] to-[#F12BB3] bg-clip-text text-[2.75rem] font-black leading-[0.9] text-transparent" style={{ fontVariantNumeric: 'tabular-nums' }}>
-                {i + 1}
-              </span>
-              <span>
-                <span className="block text-lg font-black text-white">{step.title}</span>
-                <span className="mt-1.5 block text-base font-medium leading-6 text-white/75">{step.text}</span>
-              </span>
-            </li>
-          ))}
-        </ol>
+        <>
+          <ol className="grid gap-x-10 gap-y-7 md:grid-cols-3">
+            {SIGNUP_STEPS.map((step, i) => (
+              <li key={step.title} className="flex gap-4">
+                <span aria-hidden className="bg-gradient-to-br from-[#C084FC] to-[#F12BB3] bg-clip-text text-[2.75rem] font-black leading-[0.9] text-transparent" style={{ fontVariantNumeric: 'tabular-nums' }}>
+                  {i + 1}
+                </span>
+                <span>
+                  <span className="block text-lg font-black text-white">{step.title}</span>
+                  <span className="mt-1.5 block text-base font-medium leading-6 text-white/75">{step.text}</span>
+                </span>
+              </li>
+            ))}
+          </ol>
+          {/* Totéž krok za krokem ve videu z aplikace, níž na stránce. */}
+          <a
+            href="#navod-tabor"
+            onClick={(event) => {
+              const target = document.getElementById('navod-tabor');
+              if (!target) return;
+              event.preventDefault();
+              target.scrollIntoView({ behavior: reduced ? 'auto' : 'smooth', block: 'start' });
+            }}
+            className={`mt-8 inline-flex rounded text-base font-bold text-white underline decoration-[#F12BB3] decoration-2 underline-offset-[6px] transition-colors hover:text-[#F9A8D4] ${FOCUS}`}
+          >
+            Podívat se na video návod
+          </a>
+        </>
       ),
     },
     ...(product.description || notes.length > 0

@@ -198,6 +198,13 @@ Next.js 15.5, React 19, App Router, Tailwind, framer-motion, Leaflet.
   mřížka bez obrázků. (Podobu čistě textem s rozbalovacími řádky David 24. 12. odmítl — záložky nechat.)
   Při jediném městě zmizí šipky i tlačítko přehledu a mapa stojí rovnou u školy. Odkaz `/tabory?mesto=olomouc`
   otevře rovnou dané město.
+  **Video návod „Jak koupit turnus" (24. 12. 2026):** `camp-guide.tsx` = společný `AppGuide` (kroky vlevo, telefon
+  s videem vpravo, stejný jako na `/aplikace` a `/workshopy`) s pěti kroky: účet, dítě, turnus a přihláška, dokumenty
+  po zaplacení, vstupenka s QR. Kroky tu nemají ikonu, jen číslo. Stojí před závěrečnou výzvou (`#navod-tabor`), vede
+  na něj odkaz ze záložky „Jak se přihlásit" a bez vypsaného tábora se neukáže. Záběry 3–5 (`public/navod/tabor-*.mp4`)
+  natáčí `REAL=1 node guide-videos.mjs t3|t4|t5` v `aplikacevys.cz/scripts/demo-shots/` nad náhledem appky bez
+  přihlášení (skutečná nabídka, vymyšlené dítě; dokumenty tábora podstrčené z `tabor-slots.json` a
+  `tabor-templates.json`). **V záběru je vidět cena turnusu** — po změně ceny nebo dokumentů přetočit.
   Past: obsah vybraného města ani záložky se nesmí měnit přes `AnimatePresence mode="wait"` — při rychlém listování se odchod
   zasekl a pod kartou jednoho města zůstaly termíny jiného. Blok se vymění hned (klíč) a jen se rozsvítí.
   Fotka produktu (`hero_image`) se na webu u táborů nepoužívá; fotky měst jsou v `public/mesta/` a v `CITY_VISUALS`,

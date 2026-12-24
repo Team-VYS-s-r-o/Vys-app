@@ -1,3 +1,4 @@
+import { CampGuide } from '@/components/camp-guide';
 import { CampCta, CampDay, CampDifferences, CampHero, CampOffer } from '@/components/camp-sections';
 
 export const metadata = {
@@ -41,6 +42,9 @@ export default function CampsPage() {
           <CampDifferences />
         </div>
       </section>
+
+      {/* Video návod: jak koupit turnus v aplikaci */}
+      <CampGuide />
 
       <CampCta />
     </div>

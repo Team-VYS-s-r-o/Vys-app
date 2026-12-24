@@ -20,6 +20,7 @@ import { PhoneFrame } from '@/components/phone-frame';
 const EASE = [0.22, 1, 0.36, 1] as const;
 
 export type GuideStep = {
+  /** Malá ikona vedle čísla kroku; `null` = jen číslo. */
   icon: ReactNode;
   title: string;
   text: ReactNode;
@@ -184,7 +185,7 @@ export function AppGuide({
                       >
                         {i + 1}
                       </span>
-                      <span className={`transition-colors duration-300 ${selected ? 'text-brand-purple-light' : 'text-white/40'}`}>{step.icon}</span>
+                      {step.icon ? <span className={`transition-colors duration-300 ${selected ? 'text-brand-purple-light' : 'text-white/40'}`}>{step.icon}</span> : null}
                       <span className="text-base font-black text-white md:text-lg">{step.title}</span>
                     </span>
                     <AnimatePresence initial={false}>
