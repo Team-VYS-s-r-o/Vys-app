@@ -1452,8 +1452,28 @@ v nějakém filtru, ať v tom admin ani koordinátor nemá bordel.“ A ještě 
 100 dní zpět, i dnešek) a pošle. Nic dalšího nevyplňuje. Server z rozvrhu dohledá, kde a v kolik ten den trénoval. Správce nebo koordinátor kraje
 dostane hotovou zprávu „Dobrý den, v pondělí 8. 12. jsem si zapomněl/a zapsat docházku. Prosím o doplnění.“ a pod ní trénink:
 jedno klepnutí ho zapíše. Když to bylo jinde nebo jinak dlouho, vybere místo a hodiny. Trenérovi přijde oznámení, které otevře
-konverzaci s podporou. Tam má svou zprávu jako každou jinou a pod ní, jak dopadla („Čeká, až ji klub doplní“ a Vzít zpět,
+konverzaci s podporou. Tam má svou zprávu jako každou jinou a pod ní, jak dopadla („Čeká, až ji klub potvrdí“ a Vzít zpět,
 „Doplněno: …“, „Klub ji nezapsal“).
+
+**Od 24. 12. 2026 (David: „jen na dny, kdy mají zapsané tréninky, takže i místo u toho musí být, aby to pak admin schválil,
+a trenérovi se pak pošle mail i zpráva, že bylo potvrzeno“):**
+- **Vybrat jde jen den s tréninkem v rozvrhu**, který ještě zapsaný není. Kalendář dostane dny ze serveru (`days` v
+  `GET /api/coach/forgotten-attendance`, skládá je `forgottenCoachDays` stejným `forgottenLessons` jako návrh pro správce), ostatní dny
+  jsou šedé. Server totéž hlídá při odeslání (den bez tréninku 400, den už zapsaný 409). Kdo zaskakoval mimo rozvrh a zástup si
+  v appce nepřevzal, napíše podpoře obyčejnou zprávu a klub hodinu doplní ručně. Na otisku skutečného rozvrhu (24. 12.) byly mimo
+  rozvrh 2 ze 155 zápisů za 100 dní.
+- **Zpráva nese místo a čas.** Pod kalendářem je trénink toho dne (u dvou tréninků jde jeden odškrtnout), appka posílá
+  `{ date, lessons: [key] }` a server je uloží do `requested_lessons` (`[{ key, place, time, hours }]`, migrace `20261224100000`). Text je pak
+  „Dobrý den, v pondělí 8. 12. jsem si zapomněl/a zapsat docházku: Vyškov, ZŠ Purkyňova, 16:00–17:00. Prosím o doplnění.“
+  (`forgottenText` + `forgottenWhere`, v appce `attendanceMessage` + `lessonsWhere`, musí dávat stejný text). Správce i koordinátor mají
+  předvybrané jen to, co trenér poslal (`lessons[].requested`). Starší žádosti bez místa fungují dál jako dřív.
+- **Po vyřízení dostane trenér zprávu od podpory a e-mail** (`forgottenNotifyCoach`), při potvrzení, při „zápis už máš“ i při
+  nepotvrzení. Zpráva je skutečná zpráva v jeho konverzaci `coach_support` (přes `chatPost`, takže mu cinkne a svítí nepřečtená).
+  Protože je automatická, server po ní vrátí klubu počítadlo nepřečtených (`staff_unread`, `staff_read_at`), jinak by správci zmizelo,
+  co trenér mezitím napsal. Žádost dostane `notified_at` a appka pak stav pod bublinou neopakuje (`attendance.notified`), je ve zprávě
+  hned pod ní. Samotná žádost v `chat_messages` dál není. E-mail jde na `app_profiles.email` trenéra, selhání e-mailu ani zprávy
+  vyřízení nezastaví (bez zprávy odejde aspoň oznámení).
+- Zkouška: `node scripts/zkouska-zapomenuta-dochazka.js` (43 kontrol nad podvrženou databází).
 
 | Kdo | Kde | Soubory |
 |---|---|---|
@@ -1462,7 +1482,7 @@ konverzaci s podporou. Tam má svou zprávu jako každou jinou a pod ní, jak do
 | Správce | admin Chat → záložka Docházka | `src/components/admin/admin-forgotten-attendance.tsx` (společné prvky chatu jsou v `admin-chat-ui.tsx`) |
 
 **Databáze:** `coach_attendance_requests` (migrace `20261215180000`): trenér, den, `status` pending / recorded / dismissed, kdo a kdy
-to vyřídil, `recorded_lessons`. Na jeden den čeká od trenéra nejvýš jedna zpráva. RLS bez politik, čte a zapisuje jen server.
+to vyřídil, `recorded_lessons`, od 24. 12. i `requested_lessons` a `notified_at`. Na jeden den čeká od trenéra nejvýš jedna zpráva. RLS bez politik, čte a zapisuje jen server.
 V `chat_messages` tyhle zprávy **nejsou schválně**: správce by je měl v Podpoře mezi ostatními a musel by je vyřizovat dvakrát.
 Do vlákna i do náhledu v seznamu je server přimíchá jen trenérovi.
 
@@ -1470,7 +1490,7 @@ Do vlákna i do náhledu v seznamu je server přimíchá jen trenérovi.
 
 | Endpoint | Co dělá |
 |---|---|
-| `GET` / `POST /api/coach/forgotten-attendance`, `DELETE …/:id` | podklady pro kalendář (odkdy dokdy, co čeká, `recorded` = zapsané dny); poslat `{ date }`; vzít zpátky, dokud čeká |
+| `GET` / `POST /api/coach/forgotten-attendance`, `DELETE …/:id` | podklady pro kalendář (odkdy dokdy, co čeká, `recorded` = zapsané dny, `days` = dny s tréninkem v rozvrhu a jejich tréninky); poslat `{ date, lessons: [key] }`; vzít zpátky, dokud čeká |
 | `GET /api/chat/conversations/:id` a `/api/chat/overview` | trenérovi u konverzace `coach_support` navíc jeho zprávy o docházce (`message.attendance` = den a stav), správci nic (`forgottenMessages`) |
 | `GET /api/staff/forgotten-attendance` | správce: celý klub; koordinátor: jen jeho kraj. Čekající + vyřízené za 30 dní, u každé navržené tréninky, co má ten den už zapsané a ověření (`checks` u tréninku, `placeChecks` pro každé místo) |
 | `POST /api/staff/forgotten-attendance/:id/resolve` | `{ action: 'record', lessons: [key] }` nebo `{ action: 'record', place, durationHours, extra }`, `{ action: 'done' }` (zápis už má), `{ action: 'dismiss' }` |
