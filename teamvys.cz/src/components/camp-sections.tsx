@@ -5,7 +5,7 @@ import { ArrowDown, ArrowRight, ChevronDown } from 'lucide-react';
 import Link from 'next/link';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 
-import { CampPlaces, CampPlaceSkeleton, groupCampsByPlace } from '@/components/camp-turnus';
+import { CampPlaces, CampPlaceSkeleton, campOfferTitle, groupCampsByPlace } from '@/components/camp-turnus';
 import { HeroTitle } from '@/components/page-hero';
 import { SubpageCta } from '@/components/subpage-cta';
 import { useAdminCreatedProducts } from '@/lib/admin-created-products';
@@ -27,90 +27,124 @@ function useHasCamps() {
   return { hasCamps: products.some((product) => product.type === 'Tabor'), loading };
 }
 
-/* ---------- úvod: nadpis přes video, které se rozpouští do tmy ---------- */
+/* ---------- úvod: stěna z videa přes celou šířku, nadpis leží přes ni ---------- */
 
 const FILM = '/tabory/minule-tabory.mp4';
 const FILM_POSTER = '/tabory/minule-tabory-poster.jpg';
 
+// Kolik pruhů videa stojí vedle sebe: telefon 1, tablet 2, počítač 3, široký monitor 4.
+const STRIPS = ['', 'hidden sm:block', 'hidden lg:block', 'hidden 2xl:block'];
+
 /**
- * Video není v okně: okraje má rozpuštěné do tmy (třída `camp-film` v globals.css)
- * a jeho barvy se rozlévají do okolí. Záři kreslí plátno o pár pixelech, na které
- * se několikrát za vteřinu překreslí aktuální snímek — prohlížeč ho při zvětšení
- * rozmaže sám. Na telefonu je video přes celou šířku a nadpis leží přes něj.
+ * Video z tábora je natočené na výšku a má jen 720 × 1280 bodů. Roztažené přes půl
+ * obrazovky bylo neostré, a rozpuštěné okraje to ještě zhoršily (David 24. 12. 2026:
+ * „nelíbí se mi, jak je to video rozmazané"). Proto stěna: několik úzkých pruhů vedle
+ * sebe, v každém totéž video posunuté o kus dál — hry na louce, běh, balancování,
+ * záběry shora jsou vidět najednou a každý pruh je ostrý. Hrany jsou rovné, nic se nerozmazává.
+ * Na telefonu je pruh jeden, přes celou šířku, a nadpis leží přes jeho spodní část.
  */
 export function CampHero() {
   const reduced = useReducedMotion();
   const { hasCamps } = useHasCamps();
   const sectionRef = useRef<HTMLElement | null>(null);
-  const videoRef = useRef<HTMLVideoElement | null>(null);
-  const glowRef = useRef<HTMLCanvasElement | null>(null);
+  const stripRefs = useRef<Array<HTMLVideoElement | null>>([]);
+  // První pruh ukazuje úvodní snímek hned. Další se rozsvítí, až mají svůj vlastní snímek.
+  const [lit, setLit] = useState<boolean[]>(() => STRIPS.map((_, i) => i === 0));
   const { scrollYProgress } = useScroll({ target: sectionRef, offset: ['start start', 'end start'] });
   const y = useTransform(scrollYProgress, [0, 1], [0, reduced ? 0 : 70]);
   const opacity = useTransform(scrollYProgress, [0, 0.9], [1, reduced ? 1 : 0]);
-  const filmY = useTransform(scrollYProgress, [0, 1], [0, reduced ? 0 : -50]);
 
-  // Video hraje jen na obrazovce. Kdo má omezený pohyb, vidí jeho úvodní snímek.
   useEffect(() => {
-    const video = videoRef.current;
-    if (!video || reduced) return undefined;
+    const section = sectionRef.current;
+    if (!section) return undefined;
+    let inView = false;
+    let resizeTimer: ReturnType<typeof setTimeout> | null = null;
+    const all = () => stripRefs.current.filter((video): video is HTMLVideoElement => Boolean(video));
+    const light = (index: number) => setLit((current) => (current[index] ? current : current.map((value, i) => value || i === index)));
+
+    // Pruhy, které jsou na téhle šířce vidět, se načtou, posunou v čase a pustí. Skryté stojí a nic nestahují.
+    const sync = () => {
+      const shown = all().filter((video) => video.offsetParent !== null);
+      for (const video of all()) {
+        if (!shown.includes(video) || !inView) video.pause();
+      }
+      shown.forEach((video, order) => {
+        const index = stripRefs.current.indexOf(video);
+        const ready = () => {
+          if (order > 0 && !video.dataset.shifted && Number.isFinite(video.duration) && video.duration > 0) {
+            video.dataset.shifted = '1';
+            video.currentTime = (video.duration * order) / shown.length;
+          }
+          // Kdo má omezený pohyb, vidí stojící snímky.
+          if (inView && !reduced) video.play().catch(() => {});
+        };
+        if (!video.dataset.wired) {
+          video.dataset.wired = '1';
+          video.addEventListener('seeked', () => light(index));
+          video.addEventListener('playing', () => light(index));
+        }
+        if (video.readyState >= 1) ready();
+        else if (!video.dataset.asked) {
+          video.dataset.asked = '1';
+          video.addEventListener('loadedmetadata', ready, { once: true });
+          video.preload = 'auto';
+          video.load();
+        }
+      });
+    };
+
     const observer = new IntersectionObserver(
       ([entry]) => {
-        if (entry.isIntersecting) video.play().catch(() => {});
-        else video.pause();
+        inView = entry.isIntersecting;
+        sync();
       },
-      { threshold: 0.2 },
+      { threshold: 0.15 },
     );
-    observer.observe(video);
-    return () => observer.disconnect();
-  }, [reduced]);
-
-  // Záře kolem videa (jen na širokých obrazovkách — na telefonu je plátno skryté a nekreslí se).
-  useEffect(() => {
-    const video = videoRef.current;
-    const canvas = glowRef.current;
-    const ctx = canvas?.getContext('2d');
-    if (!video || !canvas || !ctx) return undefined;
-    const shown = () => canvas.offsetParent !== null;
-
-    const poster = new window.Image();
-    poster.onload = () => {
-      if (shown() && video.readyState < 2) ctx.drawImage(poster, 0, 0, canvas.width, canvas.height);
+    observer.observe(section);
+    const onResize = () => {
+      if (resizeTimer) clearTimeout(resizeTimer);
+      resizeTimer = setTimeout(sync, 200);
     };
-    poster.src = FILM_POSTER;
-
-    // Nový snímek se do starého jen přimíchá, takže se barvy přelévají a neskáčou.
-    const timer = window.setInterval(() => {
-      if (video.paused || video.readyState < 2 || !shown()) return;
-      ctx.globalAlpha = 0.35;
-      ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-    }, 140);
-    return () => window.clearInterval(timer);
-  }, []);
+    window.addEventListener('resize', onResize);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener('resize', onResize);
+      if (resizeTimer) clearTimeout(resizeTimer);
+    };
+  }, [reduced]);
 
   return (
     <section ref={sectionRef} className="relative isolate overflow-hidden bg-[#0B0B10]">
-      {/* záře */}
-      <div aria-hidden className="camp-glow pointer-events-none absolute inset-0 -z-10 hidden lg:block">
-        <canvas ref={glowRef} width={24} height={40} className="absolute inset-y-0 right-0 h-full w-[88%] opacity-55 blur-3xl saturate-150" />
+      {/* stěna z videa */}
+      <div className="absolute inset-x-0 top-0 -z-10 grid h-[76svh] grid-cols-1 gap-[3px] sm:inset-y-0 sm:h-auto sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4">
+        {STRIPS.map((visibility, i) => (
+          <div key={visibility || 'first'} className={`relative overflow-hidden bg-[#15121f] ${visibility}`}>
+            <video
+              ref={(element) => {
+                stripRefs.current[i] = element;
+              }}
+              src={FILM}
+              poster={i === 0 ? FILM_POSTER : undefined}
+              aria-label={i === 0 ? 'Krátké video z příměstského tábora Team VYS: hry na louce, běh na dráze, balancování a záběry areálu shora' : undefined}
+              aria-hidden={i === 0 ? undefined : true}
+              muted
+              loop
+              playsInline
+              preload="none"
+              className={`h-full w-full object-cover ${i === 0 ? 'camp-wall-first' : `transition-opacity duration-700 ease-out ${lit[i] ? 'opacity-100' : 'opacity-0'}`}`}
+            />
+          </div>
+        ))}
       </div>
 
-      {/* video */}
-      <motion.div style={{ y: filmY }} className="absolute inset-x-0 top-0 -z-10 h-[76svh] lg:inset-y-0 lg:left-auto lg:right-[max(0px,calc((100vw-1180px)/2-56px))] lg:h-auto lg:w-[min(47vw,640px)]">
-        {/* Úvodní snímek je vidět hned, i než se načte skript — rozsvícení řeší CSS (`camp-film`). */}
-        <video
-          ref={videoRef}
-          src={FILM}
-          poster={FILM_POSTER}
-          aria-label="Krátké video z příměstského tábora Team VYS: hry na louce, balancování a záběry areálu shora"
-          muted
-          loop
-          playsInline
-          preload="none"
-          className="camp-film h-full w-full object-cover"
-        />
-      </motion.div>
+      {/* Ztmavení pod text. Telefon: video mizí dolů do stránky. Širší obrazovka: tma zleva (nadpis) a zdola (přechod do stránky). */}
+      <div aria-hidden className="pointer-events-none absolute inset-x-0 top-0 -z-10 h-[76svh] bg-[linear-gradient(to_bottom,rgba(11,11,16,0.5)_0%,rgba(11,11,16,0)_18%,rgba(11,11,16,0)_44%,rgba(11,11,16,0.72)_68%,#0B0B10_95%)] sm:hidden" />
+      {/* Tablet má jen dva pásy a nadpis přes skoro celou šířku — ztmavení tam musí být slabší, jinak levý pás zmizí. */}
+      <div aria-hidden className="pointer-events-none absolute inset-0 -z-10 hidden bg-[linear-gradient(90deg,rgba(11,11,16,0.52)_0%,rgba(11,11,16,0.38)_45%,rgba(11,11,16,0.1)_80%,rgba(11,11,16,0.04)_100%)] sm:block lg:hidden" />
+      <div aria-hidden className="pointer-events-none absolute inset-0 -z-10 hidden bg-[linear-gradient(90deg,rgba(11,11,16,0.88)_0%,rgba(11,11,16,0.72)_32%,rgba(11,11,16,0.3)_60%,rgba(11,11,16,0.04)_100%)] lg:block" />
+      <div aria-hidden className="pointer-events-none absolute inset-0 -z-10 hidden bg-[linear-gradient(to_top,#0B0B10_0%,rgba(11,11,16,0.6)_14%,rgba(11,11,16,0)_40%,rgba(11,11,16,0)_76%,rgba(11,11,16,0.55)_100%)] sm:block" />
 
-      <div className="section-shell flex min-h-[94svh] flex-col justify-end pb-10 pt-32 lg:min-h-[min(100svh,860px)] lg:justify-center lg:pb-16 lg:pt-36">
+      <div className="section-shell flex min-h-[94svh] flex-col justify-end pb-10 pt-32 sm:min-h-[min(92svh,820px)] sm:pb-14 lg:min-h-[min(100svh,860px)] lg:pb-20 lg:pt-36">
         <motion.div style={{ y, opacity }}>
           <HeroTitle
             title="Parkour tábor plný pohybu, her a výzev"
@@ -134,16 +168,16 @@ export function CampHero() {
               <ArrowDown size={18} className="transition-transform duration-200 group-hover:translate-y-0.5" />
             </a>
           </motion.div>
-          {/* Na telefonu jede popisek s nadpisem, na počítači sedí pod videem. */}
-          <p className="mt-7 text-[13px] font-semibold leading-5 text-white/70 lg:hidden">Záběry z našeho minulého tábora.</p>
+          {/* Na telefonu jede popisek s nadpisem, na širší obrazovce sedí v rohu videa. */}
+          <p className="mt-7 text-[13px] font-semibold leading-5 text-white/70 sm:hidden">Záběry z našeho minulého tábora.</p>
         </motion.div>
-        <p className="absolute bottom-7 right-[max(1.5rem,calc((100vw-1180px)/2+1.5rem))] hidden text-[13px] font-semibold leading-5 text-white/70 lg:block">Záběry z našeho minulého tábora.</p>
+        <p className="absolute bottom-6 right-[max(1.25rem,calc((100vw-1180px)/2))] hidden text-[13px] font-semibold leading-5 text-white/80 [text-shadow:0_1px_10px_rgba(11,11,16,0.9)] sm:block">Záběry z našeho minulého tábora.</p>
       </div>
     </section>
   );
 }
 
-/* ---------- nabídka: scéna města s termíny, nebo „připravujeme" ---------- */
+/* ---------- nabídka: města, mapa a turnusy, nebo „připravujeme" ---------- */
 
 export function CampOffer() {
   const { products, loading } = useAdminCreatedProducts();
@@ -151,15 +185,21 @@ export function CampOffer() {
 
   if (places.length > 0 || loading) {
     return (
-      <section id="turnusy" className="section-shell scroll-mt-24 pb-24 pt-6 md:pb-36 md:pt-10">
-        <h2 className="text-3xl font-black tracking-tight text-white md:text-6xl">{places.length > 1 ? 'Vyber si město' : 'Kde a kdy'}</h2>
-        <div className="mt-8 md:mt-12">{places.length === 0 ? <CampPlaceSkeleton /> : <CampPlaces places={places} />}</div>
+      <section id="turnusy" className="section-shell scroll-mt-24 pb-24 pt-12 md:pb-36 md:pt-20">
+        {places.length === 0 ? (
+          <>
+            <h2 className="text-3xl font-black tracking-tight text-white md:text-6xl">{campOfferTitle(1)}</h2>
+            <CampPlaceSkeleton />
+          </>
+        ) : (
+          <CampPlaces places={places} />
+        )}
       </section>
     );
   }
 
   return (
-    <section id="turnusy" className="section-shell scroll-mt-24 pb-20 md:pb-32">
+    <section id="turnusy" className="section-shell scroll-mt-24 pb-20 pt-12 md:pb-32 md:pt-20">
       <motion.div
         initial={{ opacity: 0, y: 30, scale: 0.98 }}
         whileInView={{ opacity: 1, y: 0, scale: 1 }}

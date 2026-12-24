@@ -1,38 +1,24 @@
 'use client';
 
-import { AnimatePresence, motion } from 'framer-motion';
-import {
-  Apple,
-  ArrowRight,
-  ArrowUpRight,
-  Backpack,
-  Check,
-  Dumbbell,
-  Footprints,
-  GlassWater,
-  IdCard,
-  Mountain,
-  Pill,
-  Shirt,
-  Sun,
-  Utensils,
-  type LucideIcon,
-} from 'lucide-react';
+import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
+import { ArrowRight, ArrowUpRight, ChevronLeft, ChevronRight, Plus } from 'lucide-react';
 import Image from 'next/image';
 import Link from 'next/link';
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 
+import { CampMap, type CampMapMode, type CampPin } from '@/components/camp-map';
 import type { ParentProduct } from '@/lib/portal-content';
 import { usePublicCoaches, type PublicCoachSummary } from '@/lib/use-public-coaches';
 
 /**
- * Nabídka táborů na stránce Tábory. Jedno místo (město + škola) = jedna „scéna":
- * fotka města s velkým jménem, mapka se školou, pod tím termíny s cenou a tlačítkem
- * a čtyři záložky s podrobnostmi. Když je míst víc, nad scénou se objeví jména měst
- * a scéna se mezi nimi přepíná — stránka se tím s každým dalším městem neprodlužuje.
+ * Nabídka táborů na stránce Tábory (třetí podoba, David 24. 12. 2026):
+ * vlevo pás karet měst, který jde posouvat prstem, vpravo mapa všech měst.
+ * Vybrané město (posunem, šipkou nebo klikem na mapě) má pod tím své turnusy
+ * a podrobnosti. Dva turnusy v jednom městě = dva očíslované řádky, na mapě
+ * číslo u loga a „2 turnusy" pod jménem.
  *
- * Všechno leží přímo na tmavé stránce, bez světlé karty kolem (David 24. 12. 2026).
- * Fotky z táborů sem nepatří — scénu vede město.
+ * Všechno leží přímo na tmavé stránce, bez světlé karty kolem. Podrobnosti jsou
+ * psané textem — žádné záložky ani obrázky u položek. Fotky z táborů sem nepatří.
  */
 
 const EASE = [0.22, 1, 0.36, 1] as const;
@@ -183,7 +169,7 @@ export function groupCampsByPlace(products: ParentProduct[]): CampPlace[] {
 
 /* ---------- plynulá změna výšky ---------- */
 
-/** Obal, který výšku obsahu nepřeskočí, ale dojede k ní (přepnutí záložky, jiné město). */
+/** Obal, který výšku obsahu nepřeskočí, ale dojede k ní (jiné město má jiný počet turnusů). */
 function AutoHeight({ children }: { children: ReactNode }) {
   const inner = useRef<HTMLDivElement | null>(null);
   const [height, setHeight] = useState<number | 'auto'>('auto');
@@ -203,145 +189,33 @@ function AutoHeight({ children }: { children: ReactNode }) {
   );
 }
 
-/* ---------- mapka ---------- */
 
-const TILE = 256;
-const TILE_SOURCES = [
-  // Standardní OSM jako jediné popisuje česká města česky.
-  (z: number, x: number, y: number) => `https://tile.openstreetmap.org/${z}/${x}/${y}.png`,
-  // Záloha, když OSM prohlížeč odmítne (viz sonda níž).
-  (z: number, x: number, y: number) => `https://a.tile.openstreetmap.fr/osmfr/${z}/${x}/${y}.png`,
-  (z: number, x: number, y: number) => `https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/${z}/${y}/${x}`,
-];
+/* ---------- turnus ---------- */
 
-/**
- * Výřez mapy složený přímo z dlaždic — bez knihovny, nejde posouvat ani přibližovat,
- * takže na telefonu nechytá posun stránky. Bod (škola) sedí vždy na stejném místě výřezu.
- * Dlaždice jsou přebarvené do tmava, ať mapa na tmavé stránce nesvítí.
- */
-function PlaceMap({ lat, lng, venue, zoom = 15 }: { lat: number; lng: number; venue: string; zoom?: number }) {
-  const ref = useRef<HTMLDivElement | null>(null);
-  const [visible, setVisible] = useState(false);
-  const [source, setSource] = useState(0);
-  const errors = useRef(0);
-
-  useEffect(() => {
-    const el = ref.current;
-    if (!el) return undefined;
-    const observer = new IntersectionObserver(
-      ([entry]) => {
-        if (!entry.isIntersecting) return;
-        setVisible(true);
-        observer.disconnect();
-      },
-      { rootMargin: '400px' },
-    );
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, []);
-
-  // Prohlížeč, který neposílá hlavičku Referer (rozšíření na soukromí), dostane od OSM
-  // obrázek „Access blocked" s HTTP 200, takže chyba obrázku nenastane. Zablokovaná
-  // odpověď nese `cache-control: no-cache`, pravá dlaždice `max-age`.
-  useEffect(() => {
-    if (!visible) return undefined;
-    let cancelled = false;
-    fetch('https://tile.openstreetmap.org/6/34/21.png', { referrerPolicy: 'strict-origin-when-cross-origin' })
-      .then((response) => {
-        if (cancelled) return;
-        if (!response.ok || /no-cache/i.test(response.headers.get('cache-control') ?? '')) setSource((current) => Math.max(current, 1));
-      })
-      .catch(() => undefined);
-    return () => {
-      cancelled = true;
-    };
-  }, [visible]);
-
-  const scale = 2 ** zoom;
-  const xf = ((lng + 180) / 360) * scale;
-  const rad = (lat * Math.PI) / 180;
-  const yf = ((1 - Math.log(Math.tan(rad) + 1 / Math.cos(rad)) / Math.PI) / 2) * scale;
-  const tx = Math.floor(xf);
-  const ty = Math.floor(yf);
-  const offsetX = (xf - tx) * TILE;
-  const offsetY = (yf - ty) * TILE;
-  const url = TILE_SOURCES[source];
-
-  // 5 × 3 dlaždice kolem bodu pokryjí výřez do šířky 760 a výšky 400 px.
-  const tiles = [];
-  for (let dy = -1; dy <= 1; dy += 1) {
-    for (let dx = -2; dx <= 2; dx += 1) {
-      tiles.push({ dx, dy });
-    }
-  }
-
-  return (
-    <div ref={ref} className="absolute inset-0 overflow-hidden bg-[#15121f]">
-      {/* Bod sedí v 50 % šířky a 58 % výšky — nad ním je místo pro štítek školy. */}
-      <div className="absolute left-1/2 top-[58%] [filter:invert(1)_hue-rotate(205deg)_saturate(0.55)_brightness(0.82)_contrast(0.92)]" aria-hidden>
-        {visible
-          ? tiles.map(({ dx, dy }) => (
-              // eslint-disable-next-line @next/next/no-img-element
-              <img
-                key={`${source}-${dx}-${dy}`}
-                src={url(zoom, tx + dx, ty + dy)}
-                alt=""
-                width={TILE}
-                height={TILE}
-                decoding="async"
-                draggable={false}
-                referrerPolicy="strict-origin-when-cross-origin"
-                onError={() => {
-                  errors.current += 1;
-                  if (errors.current >= 3) {
-                    errors.current = 0;
-                    setSource((current) => Math.min(TILE_SOURCES.length - 1, current + 1));
-                  }
-                }}
-                className="absolute max-w-none select-none"
-                style={{ left: dx * TILE - offsetX, top: dy * TILE - offsetY, width: TILE, height: TILE }}
-              />
-            ))
-          : null}
-      </div>
-
-      {/* světlo kolem školy, ať je bod vidět na první pohled */}
-      <div aria-hidden className="pointer-events-none absolute left-1/2 top-[58%] h-40 w-40 -translate-x-1/2 -translate-y-1/2 rounded-full bg-[radial-gradient(circle,rgba(241,43,179,0.38)_0%,rgba(139,29,255,0.18)_45%,transparent_70%)]" />
-
-      {/* štítek školy se špičkou přesně na místě */}
-      <div className="pointer-events-none absolute left-1/2 top-[58%] -translate-x-1/2 -translate-y-full pb-[9px]">
-        <div className="relative flex w-max max-w-[210px] items-center gap-2 rounded-[16px] bg-white py-[5px] pl-[5px] pr-3 text-[13px] font-extrabold leading-[1.2] text-brand-ink shadow-[0_10px_26px_rgba(0,0,0,0.45)]">
-          {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img src="/vys-logo-pin.webp" alt="" width={26} height={26} className="h-[26px] w-[26px] shrink-0 object-contain" />
-          {venue}
-          <span aria-hidden className="absolute -bottom-[5px] left-1/2 -z-10 h-3 w-3 -translate-x-1/2 rotate-45 rounded-[3px] bg-white" />
-        </div>
-      </div>
-
-      <a
-        href="https://www.openstreetmap.org/copyright"
-        target="_blank"
-        rel="noreferrer"
-        className={`absolute right-2 top-2 z-10 rounded bg-black/45 px-1.5 py-1 text-[11px] font-semibold leading-none text-white/85 hover:text-white ${FOCUS}`}
-      >
-        © OpenStreetMap
-      </a>
-    </div>
-  );
-}
-
-/* ---------- termín ---------- */
-
-function TurnusRow({ product, alone }: { product: ParentProduct; alone: boolean }) {
+function TurnusRow({ product, order, alone }: { product: ParentProduct; order: number; alone: boolean }) {
   const range = parseRange(product.primaryMeta);
   const perDay = range && product.price > 0 ? Math.round(product.price / range.days) : null;
   const spots = spotsLeft(product.capacityCurrent, product.capacityTotal);
   const full = spots?.tone === 'full';
-  const big = `whitespace-nowrap text-[1.75rem] font-black leading-none tracking-tight md:text-[2.5rem] ${full ? 'text-white/60' : 'text-white'}`;
+  const big = `whitespace-nowrap text-[1.75rem] font-black leading-none tracking-tight md:text-[2rem] xl:text-[2.5rem] ${full ? 'text-white/60' : 'text-white'}`;
 
   return (
-    // Víc termínů pod sebou: sloupec s tlačítkem má pevnou šířku, ať ceny stojí přesně pod sebou.
-    <li className={`grid gap-x-10 gap-y-4 py-7 first:pt-0 md:items-center md:py-8 ${alone ? 'md:grid-cols-[minmax(0,1fr)_auto_auto]' : 'md:grid-cols-[minmax(0,1fr)_auto_11.5rem]'}`}>
+    // Víc turnusů pod sebou: sloupce mají pevnou šířku, ať pořadí, data i ceny stojí přesně pod sebou.
+    // Na tabletu se čtyři sloupce nevejdou (datum by vjelo do ceny) — pořadí turnusu tam stojí nad řádkem.
+    <li
+      className={`grid gap-x-6 gap-y-4 py-7 first:pt-0 md:grid-cols-[minmax(0,1fr)_auto_auto] md:items-center md:py-8 lg:gap-x-10 ${
+        alone ? '' : 'lg:grid-cols-[8.5rem_minmax(0,1fr)_auto_11.5rem] xl:grid-cols-[9.5rem_minmax(0,1fr)_auto_11.5rem]'
+      }`}
+    >
+      {/* Pořadí turnusu je skoro stejně velké jako datum — dva turnusy se nedají splést. */}
+      {alone ? null : (
+        <p
+          className={`-mb-1 whitespace-nowrap text-xl font-black leading-none tracking-tight md:col-span-full md:text-[1.375rem] lg:col-span-1 lg:mb-0 lg:self-start lg:text-2xl lg:leading-[2rem] xl:text-[1.75rem] xl:leading-[2.5rem] ${
+            full ? 'text-white/60' : 'bg-gradient-to-r from-[#C084FC] to-[#F12BB3] bg-clip-text text-transparent'
+          }`}
+        >{`${order}.\u00a0turnus`}</p>
+      )}
+
       <div>
         <p className={big}>{rangeLabel(product.primaryMeta)}</p>
         {spots && !full ? (
@@ -362,7 +236,11 @@ function TurnusRow({ product, alone }: { product: ParentProduct; alone: boolean 
           aria-label={`Přihlásit dítě na tábor ${product.city}, ${rangeLabel(product.primaryMeta)}`}
           className={`group inline-flex h-14 items-center justify-center gap-2 whitespace-nowrap rounded-full bg-gradient-brand px-6 text-[15px] ${alone ? 'md:px-8' : ''} font-black text-white shadow-[0_14px_40px_-12px_rgba(241,43,179,0.65)] transition-transform duration-200 hover:-translate-y-0.5 ${FOCUS}`}
         >
-          {alone ? 'Přihlásit dítě v aplikaci' : 'Přihlásit dítě'}
+          <span>
+            Přihlásit dítě
+            {/* Na tabletu stojí tlačítko vedle data a ceny — delší text by se tam nevešel. */}
+            {alone ? <span className="md:hidden lg:inline">{' v\u00a0aplikaci'}</span> : null}
+          </span>
           <ArrowRight size={18} className="transition-transform duration-200 group-hover:translate-x-0.5" />
         </Link>
       )}
@@ -370,40 +248,28 @@ function TurnusRow({ product, alone }: { product: ParentProduct; alone: boolean 
   );
 }
 
-/* ---------- podrobnosti v záložkách ---------- */
+/* ---------- podrobnosti psané textem ---------- */
 
-// Položky „V ceně" a „Co s sebou" píše správce volným textem — obrázek se hledá podle slova v nich.
-const ITEM_ICONS: Array<[RegExp, LucideIcon]> = [
-  [/obed|jidl|strav/, Utensils],
-  [/svacin/, Apple],
-  [/pitn|piti|lahev|lahve/, GlassWater],
-  [/vylet/, Mountain],
-  [/trenink|trener|hry/, Dumbbell],
-  [/boty|obuv/, Footprints],
-  [/tricko|tricka|obleceni/, Shirt],
-  [/ksilt|krem|opalov/, Sun],
-  [/kartic|pojistov/, IdCard],
-  [/lek/, Pill],
-  [/batoh/, Backpack],
-];
-
-function itemIcon(text: string): LucideIcon {
-  const plain = text.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
-  return ITEM_ICONS.find(([pattern]) => pattern.test(plain))?.[1] ?? Check;
-}
-
-function IconList({ items }: { items: string[] }) {
+/**
+ * Položky za sebou jako řádek plakátu, oddělené lomítkem. Správce je píše volným textem,
+ * takže žádné obrázky podle slov — jen písmo. Lomítko drží u své položky, řádek se láme mezi položkami.
+ */
+function Lineup({ items, size }: { items: string[]; size: 'big' | 'calm' }) {
   return (
-    <ul className="grid gap-x-10 gap-y-5 sm:grid-cols-2 lg:grid-cols-3">
-      {items.map((item) => {
-        const Icon = itemIcon(item);
-        return (
-          <li key={item} className="flex items-start gap-3.5 text-base font-semibold leading-6 text-white md:text-[17px] md:leading-7">
-            <Icon size={24} strokeWidth={2} className="mt-0.5 shrink-0 text-[#C084FC]" />
+    <ul className={size === 'big' ? 'text-[1.3rem] font-extrabold leading-[1.5] tracking-tight text-white md:text-[1.75rem] md:leading-[1.5]' : 'text-[17px] font-bold leading-8 text-white/85 md:text-xl md:leading-9'}>
+      {items.map((item, i) => (
+        <li key={item} className="inline">
+          <span className="md:whitespace-nowrap">
             {item}
-          </li>
-        );
-      })}
+            {i < items.length - 1 ? (
+              <span aria-hidden className="font-black text-[#F12BB3]">
+                {'\u00a0\u00a0/'}
+              </span>
+            ) : null}
+          </span>
+          {i < items.length - 1 ? ' \u2009' : null}
+        </li>
+      ))}
     </ul>
   );
 }
@@ -415,13 +281,22 @@ const SIGNUP_STEPS = [
   { title: 'Dokumenty', text: 'Po zaplacení doplníš zdravotní dotazník a prohlášení k odchodu dítěte a lékům. Pak se ti ukáže vstupenka s QR kódem.' },
 ];
 
-// Tyhle údaje z adminu už scéna ukazuje jinde (termín, čas, věk, skupina) nebo je říká záložka „Jak se přihlásit".
+// Tyhle údaje z adminu už nabídka ukazuje jinde (termín, čas, věk, skupina) nebo je říká „Jak se přihlásit".
 const SHOWN_ELSEWHERE = new Set(['termin', 'cas', 'vek', 'kapacita', 'dokumenty', 'cena', 'misto']);
 
-type InfoTab = { id: string; label: string; body: ReactNode };
+const ROW = 'grid gap-x-10 gap-y-3 md:grid-cols-[15rem_minmax(0,1fr)]';
+const ROW_TITLE = 'text-xl font-black leading-7 tracking-tight text-white md:text-2xl md:leading-9';
 
-function PlaceInfo({ product, coaches }: { product: ParentProduct; coaches: PublicCoachSummary[] }) {
+function thingsLabel(count: number) {
+  if (count === 1) return '1\u00a0věc';
+  return `${count}\u00a0${count < 5 ? 'věci' : 'věcí'}`;
+}
+
+type Fold = { id: string; title: string; hint: string; body: ReactNode };
+
+function PlaceDetails({ product, coaches }: { product: ParentProduct; coaches: PublicCoachSummary[] }) {
   const uid = useId();
+  const [open, setOpen] = useState<string | null>(null);
   const included = (product.includedItems ?? []).filter(Boolean);
   const bring = (product.bringItems ?? []).filter(Boolean);
   const focus = product.trainingFocus.filter(Boolean).slice(0, 5);
@@ -432,14 +307,14 @@ function PlaceInfo({ product, coaches }: { product: ParentProduct; coaches: Publ
     ...extra,
   ];
 
-  const tabs: InfoTab[] = [
-    ...(included.length > 0 ? [{ id: 'cena', label: 'V ceně', body: <IconList items={included} /> }] : []),
-    ...(bring.length > 0 ? [{ id: 'sebou', label: 'Co s sebou', body: <IconList items={bring} /> }] : []),
+  const folds: Fold[] = [
+    ...(bring.length > 0 ? [{ id: 'sebou', title: 'Co s sebou', hint: thingsLabel(bring.length), body: <Lineup items={bring} size="calm" /> }] : []),
     {
       id: 'prihlaska',
-      label: 'Jak se přihlásit',
+      title: 'Jak se přihlásit',
+      hint: 'Tři kroky v\u00a0aplikaci',
       body: (
-        <ol className="grid gap-x-10 gap-y-7 md:grid-cols-3">
+        <ol className="grid gap-x-10 gap-y-6 lg:grid-cols-3">
           {SIGNUP_STEPS.map((step, i) => (
             <li key={step.title} className="flex gap-4">
               <span aria-hidden className="bg-gradient-to-br from-[#C084FC] to-[#F12BB3] bg-clip-text text-[2.75rem] font-black leading-[0.9] text-transparent" style={{ fontVariantNumeric: 'tabular-nums' }}>
@@ -458,12 +333,13 @@ function PlaceInfo({ product, coaches }: { product: ParentProduct; coaches: Publ
       ? [
           {
             id: 'vedet',
-            label: 'Dobré vědět',
+            title: 'Dobré vědět',
+            hint: notes.length > 0 ? notes.map((note, i) => (i === 0 ? note.label : note.label.charAt(0).toLowerCase() + note.label.slice(1))).join(', ') : 'O\u00a0táboře',
             body: (
-              <div className="grid gap-x-12 gap-y-7 lg:grid-cols-2">
-                {product.description ? <p className="text-base font-medium leading-7 text-white/85 md:text-[17px] md:leading-8">{product.description}</p> : null}
+              <div className="grid gap-y-6">
+                {product.description ? <p className="max-w-[46rem] text-base font-medium leading-7 text-white/85 md:text-[17px] md:leading-8">{product.description}</p> : null}
                 {notes.length > 0 ? (
-                  <dl className="grid gap-5">
+                  <dl className="grid max-w-[46rem] gap-5">
                     {notes.map((note) => (
                       <div key={note.label}>
                         <dt className="text-base font-black text-white">{note.label}</dt>
@@ -479,69 +355,224 @@ function PlaceInfo({ product, coaches }: { product: ParentProduct; coaches: Publ
       : []),
   ];
 
-  const [active, setActive] = useState(tabs[0].id);
-  const current = tabs.find((tab) => tab.id === active) ?? tabs[0];
-
   return (
-    <div className="border-t border-white/10 pt-6 md:pt-7">
-      <div role="tablist" aria-label="Podrobnosti tábora" className="flex flex-wrap gap-x-7 gap-y-1 md:gap-x-9">
-        {tabs.map((tab) => {
-          const selected = tab.id === current.id;
-          return (
-            <button
-              key={tab.id}
-              type="button"
-              role="tab"
-              id={`${uid}-tab-${tab.id}`}
-              aria-selected={selected}
-              aria-controls={`${uid}-panel`}
-              onClick={() => setActive(tab.id)}
-              className={`relative rounded-md py-2.5 text-base font-black transition-colors duration-200 md:text-lg ${selected ? 'text-white' : 'text-white/70 hover:text-white'} ${FOCUS}`}
-            >
-              {tab.label}
-              {selected ? <motion.span layoutId={`${uid}-line`} className="absolute inset-x-0 bottom-0 h-[3px] rounded-full bg-gradient-to-r from-[#C084FC] to-[#F12BB3]" transition={{ duration: 0.25, ease: EASE }} /> : null}
-            </button>
-          );
-        })}
-      </div>
+    <div className="divide-y divide-white/10 border-t border-white/10">
+      {included.length > 0 ? (
+        <div className={`${ROW} py-7 md:py-9`}>
+          <h3 className={ROW_TITLE}>V ceně</h3>
+          <Lineup items={included} size="big" />
+        </div>
+      ) : null}
 
-      <AutoHeight>
-        <AnimatePresence mode="wait" initial={false}>
-          <motion.div
-            key={current.id}
-            role="tabpanel"
-            id={`${uid}-panel`}
-            aria-labelledby={`${uid}-tab-${current.id}`}
-            initial={{ opacity: 0, y: 8 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: 0.18, ease: EASE }}
-            className="pb-1 pt-7 md:pt-9"
-          >
-            {current.body}
-          </motion.div>
-        </AnimatePresence>
-      </AutoHeight>
+      {folds.map((fold) => {
+        const shown = open === fold.id;
+        return (
+          <div key={fold.id}>
+            <h3>
+              <button
+                type="button"
+                id={`${uid}-${fold.id}-b`}
+                aria-expanded={shown}
+                aria-controls={`${uid}-${fold.id}-p`}
+                onClick={() => setOpen(shown ? null : fold.id)}
+                className={`group ${ROW} w-full items-center py-5 text-left md:py-6 ${FOCUS} rounded-md`}
+              >
+                <span className={ROW_TITLE}>{fold.title}</span>
+                <span className="flex items-center justify-between gap-6">
+                  <span className="text-base font-semibold leading-6 text-white/70 transition-colors duration-200 group-hover:text-white md:text-lg">{fold.hint}</span>
+                  <Plus size={24} strokeWidth={2.25} aria-hidden className={`shrink-0 text-white/70 transition-transform duration-200 ease-out group-hover:text-white ${shown ? 'rotate-45' : ''}`} />
+                </span>
+              </button>
+            </h3>
+            <AnimatePresence initial={false}>
+              {shown ? (
+                <motion.div
+                  key="panel"
+                  id={`${uid}-${fold.id}-p`}
+                  role="region"
+                  aria-labelledby={`${uid}-${fold.id}-b`}
+                  initial={{ height: 0, opacity: 0 }}
+                  animate={{ height: 'auto', opacity: 1 }}
+                  exit={{ height: 0, opacity: 0 }}
+                  transition={{ duration: 0.25, ease: EASE }}
+                  className="overflow-hidden"
+                >
+                  <div className={`${ROW} pb-8 pt-1 md:pb-10`}>
+                    <span aria-hidden className="hidden md:block" />
+                    {fold.body}
+                  </div>
+                </motion.div>
+              ) : null}
+            </AnimatePresence>
+          </div>
+        );
+      })}
     </div>
   );
 }
 
-/* ---------- scéna jednoho místa ---------- */
+/* ---------- karta města v posuvném pásu ---------- */
 
-function Fact({ label, value }: { label: string; value: string }) {
-  return (
-    <div>
-      <dt className="text-[13px] font-bold leading-5 text-white/70">{label}</dt>
-      <dd className="mt-0.5 text-base font-black leading-6 text-white md:text-[17px]">{value}</dd>
-    </div>
-  );
+/** Co stojí pod jménem města: jeden termín, nebo počet turnusů s oběma daty. */
+function whenLine(place: CampPlace) {
+  const { turnusy } = place;
+  if (turnusy.length === 1) return rangeLabel(turnusy[0].primaryMeta);
+  const word = turnusy.length < 5 ? 'turnusy' : 'turnusů';
+  if (turnusy.length === 2) return `${turnusy.length}\u00a0${word}: ${shortRangeLabel(turnusy[0].primaryMeta)} a\u00a0${shortRangeLabel(turnusy[1].primaryMeta)}`;
+  return `${turnusy.length}\u00a0${word}, první ${shortRangeLabel(turnusy[0].primaryMeta)}`;
 }
 
-function PlaceStage({ place }: { place: CampPlace }) {
-  const { coachesForIds } = usePublicCoaches();
-  const { lead, turnusy } = place;
+/** Krátká podoba pro štítek na mapě. */
+function pinNote(place: CampPlace) {
+  const { turnusy } = place;
+  const open = turnusy.filter((product) => !(product.capacityTotal > 0 && product.capacityCurrent >= product.capacityTotal));
+  if (open.length === 0) return 'Obsazeno';
+  if (turnusy.length === 1) return shortRangeLabel(turnusy[0].primaryMeta);
+  return `${turnusy.length}\u00a0${turnusy.length < 5 ? 'turnusy' : 'turnusů'}`;
+}
+
+function CitySlide({ place, label, active, many, onPick }: { place: CampPlace; label: string; active: boolean; many: boolean; onPick: () => void }) {
+  const { lead } = place;
   const visual = cityVisual(lead.city);
-  const hasPoint = typeof lead.latitude === 'number' && typeof lead.longitude === 'number';
+
+  return (
+    <article
+      data-slide={place.key}
+      aria-label={`Tábor ${label}`}
+      aria-current={many && active ? 'true' : undefined}
+      onClick={active ? undefined : onPick}
+      className={`relative h-[250px] shrink-0 snap-start overflow-hidden rounded-[26px] transition-opacity duration-300 md:h-[340px] md:rounded-[34px] lg:h-[440px] ${many ? 'w-[86%] sm:w-[80%] lg:w-[88%]' : 'w-full'} ${active ? 'opacity-100' : 'cursor-pointer opacity-45 hover:opacity-70'} ${visual ? 'bg-[#1c2a55]' : 'bg-[radial-gradient(ellipse_at_top_left,#a855f7_0%,#7c3aed_45%,#3b1687_100%)]'}`}
+    >
+      {visual ? <Image src={visual.photo} alt={visual.alt} fill sizes="(max-width: 1023px) 86vw, 640px" className="object-cover" style={{ objectPosition: visual.focus ?? 'center' }} /> : null}
+      <div aria-hidden className="absolute inset-0 bg-gradient-to-t from-[#0B0B10]/95 via-[#0B0B10]/25 to-transparent" />
+      <div className="absolute inset-x-5 bottom-5 md:inset-x-9 md:bottom-8">
+        <h3 className="text-balance text-[2.5rem] font-black leading-[0.94] tracking-[-0.035em] text-white md:text-[4.25rem]">{lead.city}</h3>
+        <p className="mt-2 text-base font-bold text-white/85 md:mt-3 md:text-xl">{lead.venue}</p>
+        <p className="mt-1 text-base font-black text-white md:text-xl">{whenLine(place)}</p>
+      </div>
+      {visual ? (
+        <a
+          href={visual.creditUrl}
+          target="_blank"
+          rel="noreferrer"
+          tabIndex={active ? undefined : -1}
+          onClick={(event) => event.stopPropagation()}
+          className={`absolute right-3 top-3 rounded bg-black/40 px-1.5 py-1 text-[11px] font-semibold leading-none text-white/85 hover:text-white ${FOCUS}`}
+        >
+          {visual.credit}
+        </a>
+      ) : null}
+    </article>
+  );
+}
+
+/* ---------- nabídka: pás měst, mapa, turnusy a podrobnosti ---------- */
+
+const ROUND_BUTTON = `inline-flex h-11 w-11 items-center justify-center rounded-full bg-white/[0.09] text-white transition-colors duration-200 hover:bg-white/[0.18] disabled:opacity-35 disabled:hover:bg-white/[0.09] ${FOCUS}`;
+
+export function campOfferTitle(count: number) {
+  return count > 1 ? 'Vyber si město' : 'Kde a kdy';
+}
+
+export function CampPlaces({ places }: { places: CampPlace[] }) {
+  const reduced = Boolean(useReducedMotion());
+  const { coachesForIds } = usePublicCoaches();
+  const many = places.length > 1;
+
+  const pins = useMemo<CampPin[]>(
+    () =>
+      places.flatMap((place) =>
+        typeof place.lead.latitude === 'number' && typeof place.lead.longitude === 'number'
+          ? [{ key: place.key, city: place.lead.city, venue: place.lead.venue, lat: place.lead.latitude, lng: place.lead.longitude, note: pinNote(place), count: place.turnusy.length }]
+          : [],
+      ),
+    [places],
+  );
+
+  const [activeKey, setActiveKey] = useState<string>(places[0]?.key ?? '');
+  // Víc měst = mapa nejdřív ukáže všechna. Jedno město = rovnou škola.
+  const [mode, setMode] = useState<CampMapMode>(pins.length > 1 ? 'all' : 'place');
+  // Každý klik na mapě nebo na „Všechna města" mapu znovu srovná, i když se výběr nezměnil (někdo ji mezitím odtáhl).
+  const [recenter, setRecenter] = useState(0);
+  const stripRef = useRef<HTMLDivElement | null>(null);
+  const mapBoxRef = useRef<HTMLDivElement | null>(null);
+  const jumping = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const frame = useRef(0);
+
+  const current = places.find((place) => place.key === activeKey) ?? places[0];
+  const index = current ? places.indexOf(current) : 0;
+
+  /** Posune pás na kartu města. Dokud pás jede, výběr se podle polohy nepřepisuje. */
+  const goTo = useCallback(
+    (key: string, instant = false) => {
+      setActiveKey(key);
+      const strip = stripRef.current;
+      const slide = strip?.querySelector<HTMLElement>(`[data-slide="${CSS.escape(key)}"]`);
+      if (!strip || !slide) return;
+      const first = strip.querySelector<HTMLElement>('[data-slide]');
+      // Poloha karty v pásu = vzdálenost od první karty (měřeno na obrazovce, ne přes offsetLeft).
+      const left = first ? slide.getBoundingClientRect().left - first.getBoundingClientRect().left : 0;
+      if (jumping.current) clearTimeout(jumping.current);
+      jumping.current = setTimeout(
+        () => {
+          jumping.current = null;
+        },
+        instant || reduced ? 120 : 900,
+      );
+      strip.scrollTo({ left, behavior: instant || reduced ? 'auto' : 'smooth' });
+    },
+    [reduced],
+  );
+
+  // Posun prstem nebo touchpadem: vybrané je město, jehož karta stojí nejblíž levému kraji pásu.
+  const onScroll = () => {
+    if (jumping.current) return;
+    cancelAnimationFrame(frame.current);
+    frame.current = requestAnimationFrame(() => {
+      const strip = stripRef.current;
+      if (!strip) return;
+      const first = strip.querySelector<HTMLElement>('[data-slide]');
+      if (!first) return;
+      const start = first.getBoundingClientRect().left;
+      let best: string | null = null;
+      let bestDistance = Infinity;
+      strip.querySelectorAll<HTMLElement>('[data-slide]').forEach((slide) => {
+        const distance = Math.abs(slide.getBoundingClientRect().left - start - strip.scrollLeft);
+        if (distance < bestDistance) {
+          bestDistance = distance;
+          best = slide.dataset.slide ?? null;
+        }
+      });
+      if (best) setActiveKey((previous) => (previous === best ? previous : (best as string)));
+    });
+  };
+
+  useEffect(
+    () => () => {
+      cancelAnimationFrame(frame.current);
+      if (jumping.current) clearTimeout(jumping.current);
+    },
+    [],
+  );
+
+  // Odkaz z reklamy nebo ze stránky města může rovnou otevřít své město: /tabory?mesto=olomouc
+  useEffect(() => {
+    const wanted = slug(new URLSearchParams(window.location.search).get('mesto') ?? '');
+    if (!wanted) return;
+    const place = places.find((item) => item.key === wanted) ?? places.find((item) => slug(item.lead.city).startsWith(wanted));
+    if (!place) return;
+    goTo(place.key, true);
+    setMode('place');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  if (!current) return null;
+
+  // Dvě místa ve stejném městě se rozliší školou.
+  const label = (place: CampPlace) => (places.filter((other) => slug(other.lead.city) === slug(place.lead.city)).length > 1 ? `${place.lead.city}, ${place.lead.venue}` : place.lead.city);
+
+  const { lead, turnusy } = current;
+  const hasPin = pins.some((pin) => pin.key === current.key);
   const address = lead.mapQuery && /\d/.test(lead.mapQuery) ? lead.mapQuery : `${lead.venue}, ${lead.city}`;
   const mapHref = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(lead.mapQuery || `${lead.venue} ${lead.city}`)}`;
 
@@ -549,151 +580,154 @@ function PlaceStage({ place }: { place: CampPlace }) {
   const dailyTime = /\d{1,2}[:.]\d{2}/.test(lead.secondaryMeta ?? '') ? lead.secondaryMeta.replace(/(\d)\s*[–-]\s*(\d)/g, '$1\u2060–\u2060$2') : null;
   const age = lead.ageFrom && lead.ageTo ? `${lead.ageFrom}–${lead.ageTo}\u00a0let` : null;
   const group = lead.capacityTotal > 0 ? `nejvýš ${lead.capacityTotal}\u00a0dětí` : null;
+  const forWhom = age && group ? `Pro děti ${age}, ve skupině ${group}.` : age ? `Pro děti ${age}.` : group ? `Ve skupině ${group}.` : null;
+  const basics = [dailyTime ? `${dailyTime}.` : null, forWhom].filter(Boolean).join(' ');
 
-  return (
-    <article aria-label={`Tábor ${lead.city}, ${lead.venue}`}>
-      {/* město a mapa */}
-      <div className={`relative isolate grid gap-3 md:gap-4 ${hasPoint ? 'md:grid-cols-[minmax(0,1.7fr)_minmax(0,1fr)]' : ''}`}>
-        {/* barva fotky se rozlije do tmy kolem */}
-        {visual ? (
-          <div aria-hidden className="pointer-events-none absolute -inset-x-6 -inset-y-10 -z-10 opacity-45 blur-3xl md:-inset-x-10">
-            <Image src={visual.photo} alt="" fill sizes="400px" className="object-cover" />
-          </div>
-        ) : null}
-
-        <div className={`relative h-[240px] overflow-hidden rounded-[26px] md:h-[380px] md:rounded-[34px] ${visual ? 'bg-[#1c2a55]' : 'bg-[radial-gradient(ellipse_at_top_left,#a855f7_0%,#7c3aed_45%,#3b1687_100%)]'}`}>
-          {visual ? <Image src={visual.photo} alt={visual.alt} fill sizes="(max-width: 767px) 100vw, 760px" className="object-cover" style={{ objectPosition: visual.focus ?? 'center' }} /> : null}
-          <div aria-hidden className="absolute inset-0 bg-gradient-to-t from-[#0B0B10]/90 via-[#0B0B10]/20 to-transparent" />
-          <div className="absolute inset-x-5 bottom-5 md:inset-x-9 md:bottom-8">
-            <h3 className="text-balance text-[2.75rem] font-black leading-[0.92] tracking-[-0.035em] text-white md:text-[5rem]">{lead.city}</h3>
-            <p className="mt-2 text-base font-bold text-white/85 md:mt-3 md:text-xl">{lead.venue}</p>
-          </div>
-          {visual ? (
-            <a
-              href={visual.creditUrl}
-              target="_blank"
-              rel="noreferrer"
-              className={`absolute right-3 top-3 rounded bg-black/40 px-1.5 py-1 text-[11px] font-semibold leading-none text-white/85 hover:text-white ${FOCUS}`}
-            >
-              {visual.credit}
-            </a>
-          ) : null}
-        </div>
-
-        {hasPoint ? (
-          <div className="relative h-[180px] overflow-hidden rounded-[26px] md:h-[380px] md:rounded-[34px]">
-            <PlaceMap lat={lead.latitude as number} lng={lead.longitude as number} venue={lead.venue} />
-            <a
-              href={mapHref}
-              target="_blank"
-              rel="noreferrer"
-              className={`group absolute bottom-3 left-3 z-10 inline-flex max-w-[calc(100%-1.5rem)] items-center gap-1.5 rounded-[18px] bg-white px-3.5 py-2 text-[13px] font-extrabold leading-[1.25] text-brand-ink shadow-[0_10px_26px_rgba(0,0,0,0.45)] ${FOCUS}`}
-            >
-              <span>{address}</span>
-              <ArrowUpRight size={14} className="shrink-0 transition-transform duration-200 group-hover:-translate-y-0.5 group-hover:translate-x-0.5" />
-              <span className="sr-only">, otevřít v mapách</span>
-            </a>
-          </div>
-        ) : null}
-      </div>
-
-      <div className="px-1 pt-9 md:px-3 md:pt-12">
-        {/* termíny */}
-        <ul className="divide-y divide-white/10">
-          {turnusy.map((product) => (
-            <TurnusRow key={product.id} product={product} alone={turnusy.length === 1} />
-          ))}
-        </ul>
-
-        {/* co platí pro všechny termíny */}
-        {dailyTime || age || group ? (
-          <dl className="grid gap-x-10 gap-y-4 border-t border-white/10 py-6 sm:grid-cols-3 md:py-7">
-            {dailyTime ? <Fact label="Kdy" value={dailyTime} /> : null}
-            {age ? <Fact label="Věk" value={age} /> : null}
-            {group ? <Fact label="Skupina" value={group} /> : null}
-          </dl>
-        ) : null}
-
-        <PlaceInfo product={lead} coaches={coachesForIds(lead.coachIds ?? [])} />
-      </div>
-    </article>
-  );
-}
-
-/* ---------- výběr města a scéna ---------- */
-
-export function CampPlaces({ places }: { places: CampPlace[] }) {
-  const uid = useId();
-  const [picked, setPicked] = useState<string | null>(null);
-
-  // Odkaz z reklamy nebo ze stránky města může rovnou otevřít své město: /tabory?mesto=olomouc
-  useEffect(() => {
-    const wanted = slug(new URLSearchParams(window.location.search).get('mesto') ?? '');
-    if (wanted) setPicked(wanted);
-  }, []);
-
-  const current = places.find((place) => place.key === picked) ?? places.find((place) => picked && slug(place.lead.city).startsWith(picked)) ?? places[0];
-  if (!current) return null;
-
-  // Dvě místa ve stejném městě se v nabídce rozliší školou.
-  const label = (place: CampPlace) => (places.filter((other) => slug(other.lead.city) === slug(place.lead.city)).length > 1 ? `${place.lead.city}, ${place.lead.venue}` : place.lead.city);
-
-  // Pod jménem města je hned vidět, kdy tábor je — rodič nemusí proklikat všechna města.
-  const when = (place: CampPlace) => {
-    const open = place.turnusy.filter((product) => !(product.capacityTotal > 0 && product.capacityCurrent >= product.capacityTotal));
-    if (open.length === 0) return 'Obsazeno';
-    if (place.turnusy.length === 1) return shortRangeLabel(place.turnusy[0].primaryMeta);
-    return `${place.turnusy.length}\u00a0${place.turnusy.length < 5 ? 'termíny' : 'termínů'}`;
+  const showSchool = () => {
+    setMode('place');
+    setRecenter((value) => value + 1);
+    mapBoxRef.current?.scrollIntoView({ block: 'nearest', behavior: reduced ? 'auto' : 'smooth' });
   };
 
   return (
     <div>
-      {places.length > 1 ? (
-        <div role="tablist" aria-label="Město tábora" className="mb-9 grid grid-cols-2 gap-x-6 gap-y-2 sm:flex sm:flex-wrap sm:gap-x-10 md:mb-12 md:gap-x-12">
-          {places.map((place) => {
-            const selected = place.key === current.key;
-            return (
-              <button
-                key={place.key}
-                type="button"
-                role="tab"
-                aria-selected={selected}
-                aria-controls={`${uid}-scena`}
-                onClick={() => setPicked(place.key)}
-                className={`group relative rounded-md pb-3.5 pt-1 text-left ${FOCUS}`}
-              >
-                <span className={`block text-xl font-black leading-tight tracking-tight transition-colors duration-200 md:text-[1.75rem] ${selected ? 'text-white' : 'text-white/70 group-hover:text-white'}`}>{label(place)}</span>
-                <span className={`mt-1 block text-[13px] font-bold leading-5 transition-colors duration-200 md:text-[15px] ${selected ? 'text-white/85' : 'text-white/70'}`}>{when(place)}</span>
-                {selected ? <motion.span layoutId={`${uid}-mesto`} className="absolute inset-x-0 bottom-0 h-1 rounded-full bg-gradient-to-r from-[#C084FC] via-[#F12BB3] to-[#FFB21A]" transition={{ duration: 0.25, ease: EASE }} /> : null}
-              </button>
-            );
-          })}
-        </div>
-      ) : null}
+      {/* Nadpis sekce a posun mezi městy */}
+      <div className="flex items-end justify-between gap-6">
+        <h2 className="text-3xl font-black tracking-tight text-white md:text-6xl">{campOfferTitle(places.length)}</h2>
+        {many ? (
+          <div className="flex shrink-0 items-center gap-2 pb-0.5 md:gap-3 md:pb-2">
+            <button type="button" aria-label="Předchozí město" disabled={index === 0} onClick={() => goTo(places[index - 1].key)} className={ROUND_BUTTON}>
+              <ChevronLeft size={22} aria-hidden />
+            </button>
+            <p aria-live="polite" className="min-w-[3.25rem] text-center text-base font-black text-white" style={{ fontVariantNumeric: 'tabular-nums' }}>
+              <span className="sr-only">{`${label(current)}, město `}</span>
+              {`${index + 1}\u00a0/\u00a0${places.length}`}
+            </p>
+            <button type="button" aria-label="Další město" disabled={index === places.length - 1} onClick={() => goTo(places[index + 1].key)} className={ROUND_BUTTON}>
+              <ChevronRight size={22} aria-hidden />
+            </button>
+          </div>
+        ) : null}
+      </div>
 
-      <div id={`${uid}-scena`} role={places.length > 1 ? 'tabpanel' : undefined}>
-        <AnimatePresence mode="wait" initial={false}>
-          <motion.div key={current.key} initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} transition={{ duration: 0.2, ease: EASE }}>
-            <PlaceStage place={current} />
-          </motion.div>
-        </AnimatePresence>
+      <div className={`mt-8 grid gap-x-4 gap-y-9 md:mt-12 md:gap-y-12 ${pins.length > 0 ? 'lg:grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)]' : ''}`}>
+        {/* pás měst — na telefonu sahá až ke kraji displeje, ať je vidět kousek další karty */}
+        <div
+          ref={stripRef}
+          onScroll={onScroll}
+          role="group"
+          aria-roledescription="posuvný pás"
+          aria-label="Města, kde se konají tábory"
+          className="order-1 -mx-4 flex snap-x snap-mandatory scroll-px-4 gap-3 overflow-x-auto overscroll-x-contain px-4 [-ms-overflow-style:none] [scrollbar-width:none] md:gap-4 lg:mx-0 lg:scroll-px-0 lg:px-0 [&::-webkit-scrollbar]:hidden"
+        >
+          {places.map((place) => (
+            <CitySlide key={place.key} place={place} label={label(place)} active={place.key === current.key} many={many} onPick={() => goTo(place.key)} />
+          ))}
+        </div>
+
+        {/* mapa všech měst */}
+        {pins.length > 0 ? (
+          <div ref={mapBoxRef} className="relative isolate order-3 h-[260px] scroll-mt-28 overflow-hidden rounded-[26px] bg-[#15121f] md:h-[340px] md:rounded-[34px] lg:order-2 lg:h-[440px]">
+            <CampMap
+              pins={pins}
+              activeKey={hasPin ? current.key : null}
+              mode={mode}
+              reduced={reduced}
+              recenter={recenter}
+              onPick={(key) => {
+                goTo(key);
+                setMode('place');
+                setRecenter((value) => value + 1);
+              }}
+            />
+            {pins.length > 1 ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setMode('all');
+                  setRecenter((value) => value + 1);
+                }}
+                className={`absolute right-3 top-3 z-[500] inline-flex h-10 items-center rounded-full bg-white px-4 text-[13px] font-extrabold text-brand-ink shadow-[0_10px_26px_rgba(0,0,0,0.45)] transition-transform duration-200 active:scale-[0.97] ${FOCUS}`}
+              >
+                Všechna města
+              </button>
+            ) : null}
+            <AnimatePresence initial={false}>
+              {mode === 'place' && hasPin ? (
+                <motion.a
+                  key={current.key}
+                  href={mapHref}
+                  target="_blank"
+                  rel="noreferrer"
+                  initial={{ opacity: 0, y: 6 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0 }}
+                  transition={{ duration: 0.2, ease: EASE }}
+                  className={`group absolute bottom-3 left-3 z-[500] inline-flex max-w-[calc(100%-1.5rem)] items-center gap-1.5 rounded-[18px] bg-white px-3.5 py-2 text-[13px] font-extrabold leading-[1.25] text-brand-ink shadow-[0_10px_26px_rgba(0,0,0,0.45)] ${FOCUS}`}
+                >
+                  <span>{address}</span>
+                  <ArrowUpRight size={14} aria-hidden className="shrink-0 transition-transform duration-200 group-hover:-translate-y-0.5 group-hover:translate-x-0.5" />
+                  <span className="sr-only">, otevřít v mapách</span>
+                </motion.a>
+              ) : null}
+            </AnimatePresence>
+          </div>
+        ) : null}
+
+        {/* turnusy vybraného města */}
+        <div className={`order-2 lg:order-3 ${pins.length > 0 ? 'lg:col-span-2' : ''}`}>
+          {/* Okraj navíc je místo pro stín tlačítka — obal s plynulou výškou by ho jinak uřízl.
+              Nové město se jen rozsvítí (blok se s klíčem vymění hned). Čekat na odchod starého přes
+              AnimatePresence mode="wait" nejde: při rychlém listování městy se odchod zasekl a pod kartou
+              jednoho města zůstaly viset termíny jiného. */}
+          <div className="-mx-4 -mb-10">
+            <AutoHeight>
+              <motion.div key={current.key} initial={{ opacity: 0, y: reduced ? 0 : 10 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.22, ease: EASE }} className="px-4 pb-10 md:px-7">
+                <ul className="divide-y divide-white/10" aria-label={`Turnusy, ${label(current)}`}>
+                  {turnusy.map((product, i) => (
+                    <TurnusRow key={product.id} product={product} order={i + 1} alone={turnusy.length === 1} />
+                  ))}
+                </ul>
+                {basics || (hasPin && mode === 'all') ? (
+                  <p className="border-t border-white/10 pt-6 text-base font-semibold leading-7 text-white/85 md:pt-7 md:text-lg md:leading-8">
+                    {basics}
+                    {hasPin && mode === 'all' ? (
+                      <>
+                        {basics ? ' ' : null}
+                        <button type="button" onClick={showSchool} className={`rounded font-black text-white underline decoration-[#F12BB3] decoration-2 underline-offset-4 transition-colors duration-200 hover:text-[#F9A8E0] ${FOCUS}`}>
+                          Ukázat školu na mapě
+                        </button>
+                      </>
+                    ) : null}
+                  </p>
+                ) : null}
+              </motion.div>
+            </AutoHeight>
+          </div>
+        </div>
+
+        {/* podrobnosti vybraného města — zůstávají na místě (rozbalený řádek vydrží i po přepnutí města),
+            jen se v nich vymění obsah. Výšku si rozbalení animuje samo. */}
+        <div className={`order-4 ${pins.length > 0 ? 'lg:col-span-2' : ''} md:px-3`}>
+          <PlaceDetails product={lead} coaches={coachesForIds(lead.coachIds ?? [])} />
+        </div>
       </div>
     </div>
   );
 }
 
-/** Obrys scény, dokud se turnusy načítají — stejný tvar, ať stránka po načtení neposkočí. */
+/** Obrys nabídky, dokud se turnusy načítají — stejný tvar, ať stránka po načtení neposkočí. */
 export function CampPlaceSkeleton() {
   return (
     <div aria-hidden>
-      <div className="grid gap-3 md:grid-cols-[minmax(0,1.7fr)_minmax(0,1fr)] md:gap-4">
-        <div className="h-[240px] animate-pulse rounded-[26px] bg-white/[0.07] md:h-[380px] md:rounded-[34px]" />
-        <div className="h-[180px] animate-pulse rounded-[26px] bg-white/[0.05] md:h-[380px] md:rounded-[34px]" />
-      </div>
-      <div className="px-1 pt-9 md:px-3 md:pt-12">
-        <div className="h-10 w-72 max-w-full animate-pulse rounded-xl bg-white/[0.07]" />
-        <div className="mt-3 h-5 w-32 animate-pulse rounded-lg bg-white/[0.05]" />
-        <div className="mt-10 h-14 w-full animate-pulse rounded-full bg-white/[0.05] md:w-72" />
+      <div className="mt-8 grid gap-x-4 gap-y-9 md:mt-12 md:gap-y-12 lg:grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)]">
+        <div className="order-1 h-[250px] animate-pulse rounded-[26px] bg-white/[0.07] md:h-[340px] md:rounded-[34px] lg:h-[440px]" />
+        <div className="order-3 h-[260px] animate-pulse rounded-[26px] bg-white/[0.05] md:h-[340px] md:rounded-[34px] lg:order-2 lg:h-[440px]" />
+        <div className="order-2 md:px-3 lg:order-3 lg:col-span-2">
+          <div className="h-10 w-72 max-w-full animate-pulse rounded-xl bg-white/[0.07]" />
+          <div className="mt-3 h-5 w-32 animate-pulse rounded-lg bg-white/[0.05]" />
+          <div className="mt-10 h-14 w-full animate-pulse rounded-full bg-white/[0.05] md:w-72" />
+        </div>
       </div>
     </div>
   );

@@ -182,20 +182,26 @@ Next.js 15.5, React 19, App Router, Tailwind, framer-motion, Leaflet.
 `/nastaveni-hesla`. Dál `/rodic`, `/admin`, `/checkout/*` a `/app/*` (přesměrování na appku).
 
 - **Nákupy tu nejsou** — rodiče kupují v appce. Checkout routy jsou legacy.
-- **`/tabory`** (přestavěno 24. 12. 2026, druhé kolo týž den): sekce jsou v `camp-sections.tsx`, nabídka v `camp-turnus.tsx`.
-  **Úvod:** video z minulého tábora (`public/tabory/minule-tabory.mp4`) není v okně — okraje má rozpuštěné do tmy maskou
-  (`.camp-film` v `globals.css`), jeho barvy se rozlévají do okolí (plátno o pár pixelech, `.camp-glow`) a nadpis leží
-  vedle něj / na telefonu přes něj. Fotky z táborů na stránce nejsou.
+- **`/tabory`** (přestavěno 24. 12. 2026, třetí kolo týž den): sekce jsou v `camp-sections.tsx`, nabídka v `camp-turnus.tsx`,
+  mapa v `camp-map.tsx`.
+  **Úvod:** video z minulého tábora (`public/tabory/minule-tabory.mp4`) je natočené na výšku a má jen 720 × 1280 bodů —
+  roztažené ani s rozpuštěnými okraji nesmí být (bylo neostré). Stojí proto jako stěna úzkých pruhů přes celou šířku
+  (telefon 1, tablet 2, počítač 3, široký monitor 4), každý pruh je totéž video posunuté v čase; nadpis leží přes ni.
+  Fotky z táborů na stránce nejsou.
   **Nabídka:** turnusy se berou z publikovaných produktů typu `Tábor` a skládají se **podle místa** (město + škola).
-  Jedno místo = „scéna" přímo na tmavé stránce (žádná světlá karta): fotka města s velkým jménem, tmavý výřez mapy
-  se školou, pod tím řádek pro každý termín (datum, cena, volná místa jednou větou, tlačítko do appky), tři údaje
-  (kdy, věk, skupina) a čtyři záložky: „V ceně", „Co s sebou" (položky s obrázkem podle slova v textu),
-  „Jak se přihlásit" (tři kroky) a „Dobré vědět" (popis, zaměření, trenéři, další údaje z `important_info`).
-  **Víc míst:** nad scénou se objeví jména měst s termínem pod jménem a scéna se mezi nimi přepíná; stránka se s dalším
-  městem neprodlužuje. Odkaz `/tabory?mesto=olomouc` otevře rovnou dané město.
+  Vlevo posuvný pás karet měst (fotka, jméno, škola, termín; jde táhnout prstem i šipkami), vpravo tmavá mapa
+  **všech měst** (Leaflet). Město se dvěma a více turnusy má na mapě číslo u loga a „2 turnusy", na kartě obě data
+  a pod kartou řádky „1. turnus", „2. turnus". Klik na město v mapě ho vybere a mapa přiblíží školu; tlačítko
+  „Všechna města" ji vrátí na přehled. Pod tím turnusy vybraného města (datum, cena, volná místa jednou větou,
+  tlačítko do appky), jedna věta (čas, věk, velikost skupiny) a podrobnosti psané textem: „V ceně" je vidět vždy,
+  „Co s sebou", „Jak se přihlásit" a „Dobré vědět" se rozbalují. Žádné záložky, žádné obrázky u položek.
+  Při jediném městě zmizí šipky i tlačítko přehledu a mapa stojí rovnou u školy. Odkaz `/tabory?mesto=olomouc`
+  otevře rovnou dané město.
+  Past: obsah vybraného města se nesmí měnit přes `AnimatePresence mode="wait"` — při rychlém listování se odchod
+  zasekl a pod kartou jednoho města zůstaly termíny jiného. Blok se vymění hned (klíč) a jen se rozsvítí.
   Fotka produktu (`hero_image`) se na webu u táborů nepoužívá; fotky měst jsou v `public/mesta/` a v `CITY_VISUALS`,
   zdroje a licence v `teamvys.cz/zdroje-fotek-mest.md` (město bez fotky ukáže jméno na fialové ploše).
-  Mapa je složená přímo z dlaždic OSM (bez Leafletu, nejde posouvat). Bez turnusu se ukáže „Turnusy na léto připravujeme".
+  Bez turnusu se ukáže „Turnusy na léto připravujeme".
   „Den na táboře" se rozklikává po částech dne (texty v `shared/content.ts` → `campSchedule.details`).
 - Vercel projekt **`vys-web`**, **auto-deploy z GitHubu NEJEDE** → nasazovat ručně z kořene repa.
 
