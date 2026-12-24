@@ -80,7 +80,7 @@ const PIN_CSS = `
 .cp--left { transform: translate(calc(-100% - 9px), -50%); }
 .cp--right { transform: translate(9px, -50%); }
 .cp__in { animation: cp-in 0.5s cubic-bezier(0.22, 1, 0.36, 1) both; animation-delay: var(--d, 0ms); }
-.cp__body { position: relative; isolation: isolate; display: flex; align-items: center; gap: 8px; padding: 5px 13px 5px 5px; border-radius: 18px; background: #fff; color: #171220; white-space: nowrap; box-shadow: 0 8px 22px rgba(23,18,32,0.2), 0 0 0 1px rgba(23,18,32,0.08); transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1), background-color 0.2s ease, color 0.2s ease, box-shadow 0.2s ease; }
+.cp__body { position: relative; isolation: isolate; display: flex; align-items: center; gap: 8px; padding: 5px 10px; border-radius: 18px; background: #fff; color: #171220; white-space: nowrap; box-shadow: 0 8px 22px rgba(23,18,32,0.2), 0 0 0 1px rgba(23,18,32,0.08); transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1), background-color 0.2s ease, color 0.2s ease, box-shadow 0.2s ease; }
 .cp__body::after { content: ''; position: absolute; width: 12px; height: 12px; border-radius: 3px; background: inherit; z-index: -1; }
 .cp--top .cp__body::after { left: 50%; bottom: -5px; transform: translateX(-50%) rotate(45deg); }
 .cp--bottom .cp__body::after { left: 50%; top: -5px; transform: translateX(-50%) rotate(45deg); }
@@ -91,7 +91,8 @@ const PIN_CSS = `
 .cp--left .cp__body { transform-origin: 100% 50%; }
 .cp--right .cp__body { transform-origin: 0% 50%; }
 .cp__logo { position: relative; display: grid; place-items: center; width: 30px; height: 30px; border-radius: 999px; background: #F1ECFA; flex-shrink: 0; }
-.cp__logo img { display: block; width: 24px; height: 24px; object-fit: contain; }
+/* Kočka má hlavu vlevo a ocas vpravo: aby v kolečku nevypadala posunutá doleva, sedí o kousek vpravo a níž. */
+.cp__logo img { display: block; width: 22px; height: 22px; object-fit: contain; transform: translate(1.5px, 0.5px); }
 .cp__badge { position: absolute; right: -6px; top: -5px; display: grid; place-items: center; min-width: 17px; height: 17px; padding: 0 4px; box-sizing: border-box; border-radius: 999px; background: #F12BB3; color: #fff; font-size: 11px; font-weight: 900; line-height: 1; font-variant-numeric: tabular-nums; box-shadow: 0 0 0 2px #fff; }
 .cp__text { display: flex; flex-direction: column; line-height: 1.15; }
 .cp__city, .cp__venue { font-size: 13.5px; font-weight: 800; }
@@ -120,9 +121,9 @@ const PIN_CSS = `
 @keyframes cp-in { from { opacity: 0; transform: translateY(10px) scale(0.92); } to { opacity: 1; transform: none; } }
 /* Telefon: celá Morava na úzké mapě — menší štítky, termín jen u vybraného města. */
 @media (max-width: 640px) {
-  .cp__body { padding: 4px 10px 4px 4px; gap: 6px; border-radius: 15px; }
+  .cp__body { padding: 4px 8px; gap: 6px; border-radius: 15px; }
   .cp__logo { width: 24px; height: 24px; }
-  .cp__logo img { width: 19px; height: 19px; }
+  .cp__logo img { width: 18px; height: 18px; transform: translate(1.2px, 0.4px); }
   .cp__badge { right: -5px; top: -5px; min-width: 15px; height: 15px; font-size: 10px; }
   .cp__city, .cp__venue { font-size: 12.5px; }
   .cp:not(.is-active) .cp__note { display: none; }
@@ -268,6 +269,7 @@ export function CampMap({
         .catch(() => undefined);
 
       const bounds = L.latLngBounds([]);
+      const labels = new Map<string, string>();
       markers.clear();
       // Od západu na východ — štítky se objeví ve vlně přes mapu.
       const ordered = [...pinsRef.current].sort((a, b) => a.lng - b.lng);
@@ -289,7 +291,9 @@ export function CampMap({
           iconSize: [0, 0],
           html: `<div class="cp cp--${pinDir(pin.city)}" data-place="${escapeHtml(pin.key)}" style="--d:${delay}ms"><div class="cp__in"><div class="cp__body"><span class="cp__logo"><img src="/vys-logo-pin.webp" alt="" width="24" height="24" decoding="async" />${pin.count > 1 ? `<span class="cp__badge">${pin.count}</span>` : ''}</span><span class="cp__text"><span class="cp__city">${escapeHtml(pin.city)}</span><span class="cp__venue">${escapeHtml(pin.venue)}</span><span class="cp__note">${escapeHtml(pin.note)}</span></span></div></div></div>`,
         });
-        const marker = L.marker([pin.lat, pin.lng], { icon, title: `${pin.city}, ${pin.venue} — ${pin.note}`, riseOnHover: true }).addTo(map);
+        // Bez `title`: systémová bublina při najetí myší zakrývala jméno města. Popis pro čtečky se dává níž.
+        const marker = L.marker([pin.lat, pin.lng], { icon, riseOnHover: true }).addTo(map);
+        labels.set(pin.key, `${pin.city}, ${pin.venue}, ${pin.note}`);
         marker.on('click', () => {
           // Dvojklik na město nesmí mapu přiblížit jinam, než kam ji posílá výběr.
           map.doubleClickZoom.disable();
@@ -308,8 +312,11 @@ export function CampMap({
         const entry = key ? markers.get(key) : undefined;
         if (!key || !entry) return;
         entry.el = element;
+        const anchor = element.closest<HTMLElement>('.cp-anchor');
+        const label = labels.get(key);
+        if (anchor && label) anchor.setAttribute('aria-label', label);
         // Leaflet pustí na město tabulátor, ale Enter na něm neudělá nic.
-        element.closest<HTMLElement>('.cp-anchor')?.addEventListener('keydown', (event) => {
+        anchor?.addEventListener('keydown', (event) => {
           if (event.key !== 'Enter' && event.key !== ' ') return;
           event.preventDefault();
           event.stopPropagation();

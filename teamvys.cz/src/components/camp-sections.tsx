@@ -27,19 +27,27 @@ function useHasCamps() {
   return { hasCamps: products.some((product) => product.type === 'Tabor'), loading };
 }
 
-/* ---------- úvod: nadpis na čisté tmavé ploše, vedle něj (na telefonu nad ním) stěna z videa ---------- */
+/* ---------- úvod: nadpis vlevo, stěna z videa vpravo; jeden ztmavený pruh zasahuje pod nadpis ---------- */
 
 const FILM = '/tabory/tabor-uvod.mp4';
 const FILM_POSTER = '/tabory/tabor-uvod.jpg';
 
-// Kolik pruhů videa stojí vedle sebe: telefon 1, tablet 3 (pás nad nadpisem), počítač 2 (vpravo od nadpisu),
-// velmi široký monitor 3.
-const STRIPS = ['', 'hidden sm:block', 'hidden sm:block lg:hidden min-[2200px]:block'];
+// Pruhy videa vedle sebe: telefon 1, tablet 3 (pás nad nadpisem), počítač 2 světlé vpravo od nadpisu
+// (velmi široký monitor 3) a před nimi jeden ztmavený, který zasahuje pod pravou část nadpisu.
+// Ztmavený je v seznamu poslední, ať úvodní snímek dostane první světlý pruh; na počítači se řadí dopředu.
+const STRIPS = [
+  { id: 'a', show: '', dim: false },
+  { id: 'b', show: 'hidden sm:block', dim: false },
+  { id: 'c', show: 'hidden sm:block lg:hidden min-[2200px]:block', dim: false },
+  { id: 'pod-nadpisem', show: 'hidden lg:order-first lg:block', dim: true },
+] as const;
 
 /**
- * Text nikdy neleží přes video (David 24. 12. 2026: „ten text se mi pořád špatně čte přes to video").
- * Nadpis stojí na čisté tmavé ploše a video je vedle něj (počítač), nebo nad ním (telefon, tablet).
- * Přes video není žádné ztmavení ani přechod do tmy, hrany jsou rovné.
+ * David 24. 12. 2026: „ten text se mi pořád špatně čte přes to video", a když nadpis stál celý mimo video:
+ * „ty videa klidně můžou být za textem jako částečně, ale ztmavené musí být". Proto na počítači zasahuje
+ * pod pravou část nadpisu jeden pruh videa ztmavený tak, že z něj zbývá nejvýš pětina jasu (vlevo se
+ * ztrácí do tmy úplně). Světlé pruhy vpravo jsou bez ztmavení a žádný text přes ně neleží.
+ * Slabší ztmavení pod textem nedávat — bílý nadpis pak nejde přečíst. Na telefonu a tabletu je video nad nadpisem.
  *
  * Video je sestřih z původního záběru 1080 × 1920 (14 s, 25 snímků/s), jen záběry přímo z tábora. Dřívější verze byla zmenšená
  * na 720 × 1280 a třikrát překódovaná, proto vypadala nekvalitně. Ani tohle neroztahovat přes víc než
@@ -119,11 +127,12 @@ export function CampHero() {
   return (
     <section ref={sectionRef} className="relative isolate overflow-hidden bg-[#0B0B10]">
       <div className="flex flex-col lg:grid lg:min-h-[min(100svh,860px)] lg:grid-cols-[minmax(0,1fr)_45vw] lg:pl-[max(16px,calc((100vw-1180px)/2))] xl:grid-cols-[minmax(0,1fr)_42vw]">
-        {/* stěna z videa: telefon a tablet nahoře přes celou šířku, počítač vpravo přes celou výšku úvodu */}
+        {/* stěna z videa: telefon a tablet nahoře přes celou šířku; počítač vpravo přes celou výšku úvodu,
+            o jeden ztmavený pruh širší než její sloupec — ten leží pod pravou částí nadpisu */}
         <div className="relative h-[50svh] max-h-[560px] min-h-[300px] sm:h-[52svh] sm:max-h-[640px] lg:order-2 lg:h-auto lg:max-h-none lg:min-h-0">
-          <div className="absolute inset-0 grid grid-cols-1 gap-[3px] sm:grid-cols-3 lg:grid-cols-2 min-[2200px]:grid-cols-3">
-            {STRIPS.map((visibility, i) => (
-              <div key={visibility || 'first'} className={`relative overflow-hidden bg-[#15121f] ${visibility}`}>
+          <div className="absolute inset-y-0 right-0 grid w-full grid-cols-1 gap-[3px] sm:grid-cols-3 lg:w-[150%] min-[2200px]:w-[133.334%] min-[2200px]:grid-cols-4">
+            {STRIPS.map((strip, i) => (
+              <div key={strip.id} className={`relative overflow-hidden bg-[#15121f] ${strip.show}`}>
                 <video
                   ref={(element) => {
                     stripRefs.current[i] = element;
@@ -138,13 +147,16 @@ export function CampHero() {
                   preload="none"
                   className={`h-full w-full object-cover ${i === 0 ? 'camp-wall-first' : `transition-opacity duration-700 ease-out ${lit[i] ? 'opacity-100' : 'opacity-0'}`}`}
                 />
+                {strip.dim ? (
+                  <div aria-hidden className="pointer-events-none absolute inset-0 bg-[linear-gradient(90deg,#0B0B10_0%,rgba(11,11,16,0.9)_40%,rgba(11,11,16,0.8)_100%)]" />
+                ) : null}
               </div>
             ))}
           </div>
         </div>
 
-        {/* nadpis: vlastní tmavá plocha, nic pod ním neběží */}
-        <div className="px-5 pb-10 pt-8 sm:px-4 sm:pb-14 sm:pt-10 lg:order-1 lg:flex lg:flex-col lg:justify-center lg:pb-14 lg:pl-0 lg:pr-10 lg:pt-32">
+        {/* nadpis: na počítači leží jeho pravá část přes ztmavený pruh videa */}
+        <div className="relative z-10 px-5 pb-10 pt-8 sm:px-4 sm:pb-14 sm:pt-10 lg:order-1 lg:flex lg:flex-col lg:justify-center lg:pb-14 lg:pl-0 lg:pr-10 lg:pt-32">
           <motion.div style={{ y, opacity }}>
             <HeroTitle
               title="Parkour tábor plný pohybu, her a výzev"

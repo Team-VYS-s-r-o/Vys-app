@@ -184,9 +184,11 @@ Next.js 15.5, React 19, App Router, Tailwind, framer-motion, Leaflet.
 - **Nákupy tu nejsou** — rodiče kupují v appce. Checkout routy jsou legacy.
 - **`/tabory`** (přestavěno 24. 12. 2026, třetí kolo týž den): sekce jsou v `camp-sections.tsx`, nabídka v `camp-turnus.tsx`,
   mapa v `camp-map.tsx`.
-  **Úvod (od 24. 12. 2026, čtvrté kolo):** text nikdy neleží přes video — nadpis stojí na čisté tmavé ploše a video
-  je vedle něj (počítač: dva pruhy vpravo přes celou výšku), nebo nad ním (telefon jeden pruh, tablet tři). Přes video
-  není žádné ztmavení ani přechod, hrany jsou rovné. Video `public/tabory/tabor-uvod.mp4` (1080 × 1920, 14 s,
+  **Úvod (od 24. 12. 2026, páté kolo):** nadpis stojí vlevo na tmavé ploše, video vpravo (počítač: dva světlé pruhy
+  přes celou výšku), nebo nad ním (telefon jeden pruh, tablet tři). Na počítači zasahuje pod pravou část nadpisu
+  ještě jeden pruh videa, **silně ztmavený** (zbývá nejvýš pětina jasu, vlevo se ztrácí do tmy) — David: video
+  může být částečně za textem, ale ztmavené být musí. Slabší ztmavení pod textem nedávat, nadpis pak nejde přečíst.
+  Světlé pruhy jsou bez ztmavení a text přes ně neleží. Video `public/tabory/tabor-uvod.mp4` (1080 × 1920, 14 s,
   25 snímků/s, 6 MB) je sestřih z původního záběru z Facebooku Team VYS, jen záběry přímo z tábora (bez trampolínového
   parku, bez dětí bez trička). Dřívější `minule-tabory.mp4` bylo zmenšené na 720 × 1280 a třikrát překódované, proto
   vypadalo nekvalitně. Ani nové video neroztahovat přes víc než asi 540 bodů šířky — proto pruhy, v každém totéž video
