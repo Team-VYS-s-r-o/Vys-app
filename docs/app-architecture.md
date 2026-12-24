@@ -196,8 +196,13 @@ Next.js 15.5, React 19, App Router, Tailwind, framer-motion, Leaflet.
   města (datum, cena, volná místa jednou větou, tlačítko do appky), tři údaje (kdy, věk, skupina) a čtyři záložky:
   „V ceně", „Co s sebou", „Jak se přihlásit" (tři kroky) a „Dobré vědět". Položky v záložkách jsou linkovaná
   mřížka bez obrázků. (Podobu čistě textem s rozbalovacími řádky David 24. 12. odmítl — záložky nechat.)
-  Při jediném městě zmizí šipky i tlačítko přehledu a mapa stojí rovnou u školy. Odkaz `/tabory?mesto=olomouc`
-  otevře rovnou dané město.
+  Při jediném městě zmizí šipky. Odkaz `/tabory?mesto=olomouc` otevře rovnou dané město.
+  **Města „Připravujeme" (24. 12. 2026):** seznam `PLANNED_CITIES` v `camp-turnus.tsx` (Brandýs nad Labem, Jeseník,
+  Olomouc, Šumperk, Vyškov — souřadnice středu města). Na mapě stojí jako tichý štítek bez loga s nápisem
+  „Připravujeme", nejdou vybrat a nemají kartu ani turnus; na telefonu mají jen jméno a pod mapou je věta
+  „Připravujeme: …". Jakmile město dostane v adminu první turnus, ze seznamu se na mapě samo přepne na běžné město
+  (porovnává se jméno města). Smazat ho ze seznamu je potřeba jen tehdy, když se tábor konat nebude. Dokud je na
+  mapě víc než jedno město (i chystané), mapa začíná přehledem všech měst, ne u školy.
   **Video návod „Jak koupit turnus" (24. 12. 2026):** `camp-guide.tsx` = společný `AppGuide` (kroky vlevo, telefon
   s videem vpravo, stejný jako na `/aplikace` a `/workshopy`) s pěti kroky: účet, dítě, turnus a přihláška, dokumenty
   po zaplacení, vstupenka s QR. Kroky tu nemají ikonu, jen číslo. Stojí před závěrečnou výzvou (`#navod-tabor`), vede

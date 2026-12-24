@@ -11,6 +11,10 @@ import 'leaflet/dist/leaflet.css';
  * Vybrané město je bílé, ostatní tmavá. Město se dvěma a více turnusy má číslo u loga
  * a pod jménem „2 turnusy". Klik na město ho vybere — o přepnutí pohledu rozhoduje rodič.
  *
+ * Město, kde se tábor teprve chystá (`planned`), je na mapě jen jako tichý štítek bez loga
+ * s nápisem „Připravujeme" (na telefonu jen jméno, nápis nahrazuje věta pod mapou).
+ * Nejde vybrat a nemá turnusy — logo kočky znamená „sem se dá přihlásit".
+ *
  * Na telefonu mapa nejde posouvat jedním prstem, ať nechytá posun stránky (stejně jako mapa kroužků).
  */
 
@@ -24,6 +28,8 @@ export type CampPin = {
   note: string;
   /** Počet turnusů — od dvou se ukáže číslem u loga. */
   count: number;
+  /** Tábor se tu teprve chystá: štítek bez loga, nejde vybrat. */
+  planned?: boolean;
 };
 
 export type CampMapMode = 'all' | 'place';
@@ -91,6 +97,12 @@ const PIN_CSS = `
 .cp.is-active .cp__body { background: #fff; color: #171220; box-shadow: 0 0 0 3px rgba(241,43,179,0.7), 0 14px 34px rgba(0,0,0,0.55); }
 .cp.is-active .cp__note { color: rgba(23,18,32,0.68); }
 .cp.is-active .cp__badge { box-shadow: 0 0 0 2px #fff; }
+/* Město, kde se tábor chystá: bez loga, tišší, nedá se na něj kliknout. */
+.cp.is-planned { cursor: default; }
+.cp.is-planned .cp__body { padding: 4px 11px 5px; border-radius: 13px; background: #1a1627; box-shadow: 0 6px 16px rgba(0,0,0,0.42), 0 0 0 1px rgba(255,255,255,0.13); }
+.cp.is-planned .cp__text { line-height: 1.1; }
+.cp.is-planned .cp__city { font-weight: 700; color: rgba(255,255,255,0.88); }
+.cp.is-planned .cp__note { margin-top: 1px; font-weight: 600; color: rgba(255,255,255,0.7); }
 /* Přiblíženo ke škole: štítek vybraného města říká školu, město je vidět na mapě i na kartě.
    Stojí vždy nad bodem — do strany odstupuje jen v přehledu, kde by se štítky měst překrývaly. */
 .camp-map.is-place .cp.is-active .cp__city { display: none; }
@@ -99,7 +111,7 @@ const PIN_CSS = `
 .camp-map.is-place .cp.is-active .cp__body { transform-origin: 50% 100%; }
 .camp-map.is-place .cp.is-active .cp__body::after { left: 50%; right: auto; top: auto; bottom: -5px; transform: translateX(-50%) rotate(45deg); }
 @media (hover: hover) and (pointer: fine) {
-  .cp:hover .cp__body { transform: scale(1.05); }
+  .cp:not(.is-planned):hover .cp__body { transform: scale(1.05); }
 }
 @keyframes cp-in { from { opacity: 0; transform: translateY(10px) scale(0.92); } to { opacity: 1; transform: none; } }
 /* Telefon: celá Morava na úzké mapě — menší štítky, termín jen u vybraného města. */
@@ -110,6 +122,9 @@ const PIN_CSS = `
   .cp__badge { right: -5px; top: -5px; min-width: 15px; height: 15px; font-size: 10px; }
   .cp__city, .cp__venue { font-size: 12.5px; }
   .cp:not(.is-active) .cp__note { display: none; }
+  /* Chystaná města jen jménem — šest dvouřádkových štítků se na úzkou mapu nevejde.
+     Že se chystají, říká na telefonu věta pod mapou (viz CampPlaces). */
+  .cp.is-planned .cp__body { padding: 4px 10px; border-radius: 12px; }
   .cp__body::after { width: 10px; height: 10px; }
   .cp--top .cp__body::after { bottom: -4px; }
   .cp--bottom .cp__body::after { top: -4px; }
@@ -175,16 +190,17 @@ export function CampMap({
       if (fly) map.flyTo([active.lat, active.lng], 15, { duration: 0.9 });
       else map.setView([active.lat, active.lng], 15, { animate: false });
     } else {
-      // Štítky odstupují od bodu do stran, proto víc místa hlavně vpravo a nahoře.
+      // Štítky odstupují od bodu do stran, proto víc místa hlavně vpravo a nahoře. Vlevo stačí půlka štítku:
+      // nejzápadnější město (Brandýs) má štítek nad bodem, a bez něj je Morava tak úzká, že kraje mapy nehrozí.
       const options = narrow
         ? { paddingTopLeft: [88, 92] as [number, number], paddingBottomRight: [126, 60] as [number, number], maxZoom: 12 }
-        : { paddingTopLeft: [118, 96] as [number, number], paddingBottomRight: [140, 84] as [number, number], maxZoom: 12 };
+        : { paddingTopLeft: [92, 96] as [number, number], paddingBottomRight: [140, 84] as [number, number], maxZoom: 12 };
       if (fly) map.flyToBounds(bounds, { ...options, duration: 0.9 });
       else map.fitBounds(bounds, { ...options, animate: false });
     }
   };
 
-  const pinsKey = pins.map((pin) => `${pin.key}:${pin.lat}:${pin.lng}:${pin.count}:${pin.note}`).join('|');
+  const pinsKey = pins.map((pin) => `${pin.key}:${pin.lat}:${pin.lng}:${pin.count}:${pin.note}:${pin.planned ? 1 : 0}`).join('|');
 
   useEffect(() => {
     const container = containerRef.current;
@@ -253,10 +269,21 @@ export function CampMap({
       const ordered = [...pinsRef.current].sort((a, b) => a.lng - b.lng);
       ordered.forEach((pin, index) => {
         bounds.extend([pin.lat, pin.lng]);
+        const delay = 100 + index * 60;
+        if (pin.planned) {
+          const icon = L.divIcon({
+            className: 'cp-anchor',
+            iconSize: [0, 0],
+            html: `<div class="cp cp--${pinDir(pin.city)} is-planned" style="--d:${delay}ms"><div class="cp__in"><div class="cp__body"><span class="cp__text"><span class="cp__city">${escapeHtml(pin.city)}</span><span class="cp__note">${escapeHtml(pin.note)}</span></span></div></div></div>`,
+          });
+          // Jen popisek: nereaguje na myš ani na klávesnici a leží pod městy, kam se dá přihlásit.
+          L.marker([pin.lat, pin.lng], { icon, interactive: false, keyboard: false, zIndexOffset: -500 }).addTo(map);
+          return;
+        }
         const icon = L.divIcon({
           className: 'cp-anchor',
           iconSize: [0, 0],
-          html: `<div class="cp cp--${pinDir(pin.city)}" data-place="${escapeHtml(pin.key)}" style="--d:${100 + index * 60}ms"><div class="cp__in"><div class="cp__body"><span class="cp__logo"><img src="/vys-logo-pin.webp" alt="" width="24" height="24" decoding="async" />${pin.count > 1 ? `<span class="cp__badge">${pin.count}</span>` : ''}</span><span class="cp__text"><span class="cp__city">${escapeHtml(pin.city)}</span><span class="cp__venue">${escapeHtml(pin.venue)}</span><span class="cp__note">${escapeHtml(pin.note)}</span></span></div></div></div>`,
+          html: `<div class="cp cp--${pinDir(pin.city)}" data-place="${escapeHtml(pin.key)}" style="--d:${delay}ms"><div class="cp__in"><div class="cp__body"><span class="cp__logo"><img src="/vys-logo-pin.webp" alt="" width="24" height="24" decoding="async" />${pin.count > 1 ? `<span class="cp__badge">${pin.count}</span>` : ''}</span><span class="cp__text"><span class="cp__city">${escapeHtml(pin.city)}</span><span class="cp__venue">${escapeHtml(pin.venue)}</span><span class="cp__note">${escapeHtml(pin.note)}</span></span></div></div></div>`,
         });
         const marker = L.marker([pin.lat, pin.lng], { icon, title: `${pin.city}, ${pin.venue} — ${pin.note}`, riseOnHover: true }).addTo(map);
         marker.on('click', () => {

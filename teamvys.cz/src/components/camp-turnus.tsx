@@ -85,6 +85,17 @@ const CITY_VISUALS: Record<string, CityVisual> = {
   },
 };
 
+// Města, kde tábor chystáme, ale ještě nemá vypsaný turnus (David 24. 12. 2026). Na mapě stojí jako
+// „Připravujeme". Jakmile město dostane v adminu první turnus, z tohohle seznamu se na mapě samo přepne
+// na běžné město — smazat ho odsud je potřeba jen tehdy, když se tábor konat nebude.
+const PLANNED_CITIES: { city: string; lat: number; lng: number }[] = [
+  { city: 'Brandýs nad Labem', lat: 50.1866, lng: 14.6627 },
+  { city: 'Jeseník', lat: 50.2294, lng: 17.2047 },
+  { city: 'Olomouc', lat: 49.5938, lng: 17.2509 },
+  { city: 'Šumperk', lat: 49.9653, lng: 16.9706 },
+  { city: 'Vyškov', lat: 49.2775, lng: 16.999 },
+];
+
 function slug(value: string) {
   return value.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]/g, '');
 }
@@ -489,9 +500,20 @@ export function CampPlaces({ places }: { places: CampPlace[] }) {
     [places],
   );
 
+  // Na mapě jsou navíc města, kde tábor teprve chystáme — bez turnusu, jen s nápisem „Připravujeme".
+  const mapPins = useMemo<CampPin[]>(() => {
+    const open = places.map((place) => slug(place.lead.city)).filter(Boolean);
+    const planned = PLANNED_CITIES.filter((item) => {
+      const key = slug(item.city);
+      return !open.some((city) => city.startsWith(key) || key.startsWith(city));
+    }).map((item) => ({ key: `chystame-${slug(item.city)}`, city: item.city, venue: '', lat: item.lat, lng: item.lng, note: 'Připravujeme', count: 0, planned: true }));
+    return [...pins, ...planned];
+  }, [places, pins]);
+  const plannedNames = mapPins.filter((pin) => pin.planned).map((pin) => nbsp(pin.city));
+
   const [activeKey, setActiveKey] = useState<string>(places[0]?.key ?? '');
-  // Víc měst = mapa nejdřív ukáže všechna. Jedno město = rovnou škola.
-  const [mode, setMode] = useState<CampMapMode>(pins.length > 1 ? 'all' : 'place');
+  // Víc měst na mapě (i těch chystaných) = mapa nejdřív ukáže všechna. Jediné město = rovnou škola.
+  const [mode, setMode] = useState<CampMapMode>(mapPins.length > 1 ? 'all' : 'place');
   // Každý klik na mapě nebo na „Všechna města" mapu znovu srovná, i když se výběr nezměnil (někdo ji mezitím odtáhl).
   const [recenter, setRecenter] = useState(0);
   const stripRef = useRef<HTMLDivElement | null>(null);
@@ -607,7 +629,7 @@ export function CampPlaces({ places }: { places: CampPlace[] }) {
         ) : null}
       </div>
 
-      <div className={`mt-8 grid gap-x-4 gap-y-9 md:mt-12 md:gap-y-12 ${pins.length > 0 ? 'lg:grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)]' : ''}`}>
+      <div className={`mt-8 grid gap-x-4 gap-y-9 md:mt-12 md:gap-y-12 ${mapPins.length > 0 ? 'lg:grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)]' : ''}`}>
         {/* pás měst — na telefonu sahá až ke kraji displeje, ať je vidět kousek další karty */}
         <div
           ref={stripRef}
@@ -623,70 +645,78 @@ export function CampPlaces({ places }: { places: CampPlace[] }) {
         </div>
 
         {/* mapa všech měst */}
-        {pins.length > 0 ? (
-          <div ref={mapBoxRef} className="relative isolate order-3 h-[260px] scroll-mt-28 overflow-hidden rounded-[26px] bg-[#15121f] md:h-[340px] md:rounded-[34px] lg:order-2 lg:h-[440px]">
-            <CampMap
-              pins={pins}
-              activeKey={hasPin ? current.key : null}
-              mode={mode}
-              reduced={reduced}
-              recenter={recenter}
-              onPick={(key) => {
-                goTo(key);
-                setMode('place');
-                setRecenter((value) => value + 1);
-              }}
-            />
-            {pins.length > 1 ? (
-              <button
-                type="button"
-                onClick={() => {
-                  setMode('all');
+        {mapPins.length > 0 ? (
+          <div className="order-3 lg:order-2">
+            <div ref={mapBoxRef} className="relative isolate h-[260px] scroll-mt-28 overflow-hidden rounded-[26px] bg-[#15121f] md:h-[340px] md:rounded-[34px] lg:h-[440px]">
+              <CampMap
+                pins={mapPins}
+                activeKey={hasPin ? current.key : null}
+                mode={mode}
+                reduced={reduced}
+                recenter={recenter}
+                onPick={(key) => {
+                  goTo(key);
+                  setMode('place');
                   setRecenter((value) => value + 1);
                 }}
-                className={`absolute right-3 top-3 z-[500] inline-flex h-10 items-center rounded-full bg-white px-4 text-[13px] font-extrabold text-brand-ink shadow-[0_10px_26px_rgba(0,0,0,0.45)] transition-transform duration-200 active:scale-[0.97] ${FOCUS}`}
-              >
-                Všechna města
-              </button>
-            ) : null}
-            <AnimatePresence initial={false}>
-              {mode === 'all' && hasPin ? (
-                <motion.button
-                  key="skola"
+              />
+              {mapPins.length > 1 ? (
+                <button
                   type="button"
-                  onClick={showSchool}
-                  initial={{ opacity: 0, y: 6 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  exit={{ opacity: 0 }}
-                  transition={{ duration: 0.2, ease: EASE }}
-                  className={`absolute bottom-3 left-3 z-[500] inline-flex h-10 items-center rounded-full bg-white px-4 text-[13px] font-extrabold text-brand-ink shadow-[0_10px_26px_rgba(0,0,0,0.45)] ${FOCUS}`}
+                  onClick={() => {
+                    setMode('all');
+                    setRecenter((value) => value + 1);
+                  }}
+                  className={`absolute right-3 top-3 z-[500] inline-flex h-10 items-center rounded-full bg-white px-4 text-[13px] font-extrabold text-brand-ink shadow-[0_10px_26px_rgba(0,0,0,0.45)] transition-transform duration-200 active:scale-[0.97] ${FOCUS}`}
                 >
-                  Ukázat školu
-                </motion.button>
+                  Všechna města
+                </button>
               ) : null}
-              {mode === 'place' && hasPin ? (
-                <motion.a
-                  key={current.key}
-                  href={mapHref}
-                  target="_blank"
-                  rel="noreferrer"
-                  initial={{ opacity: 0, y: 6 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  exit={{ opacity: 0 }}
-                  transition={{ duration: 0.2, ease: EASE }}
-                  className={`group absolute bottom-3 left-3 z-[500] inline-flex max-w-[calc(100%-1.5rem)] items-center gap-1.5 rounded-[18px] bg-white px-3.5 py-2 text-[13px] font-extrabold leading-[1.25] text-brand-ink shadow-[0_10px_26px_rgba(0,0,0,0.45)] ${FOCUS}`}
-                >
-                  <span>{address}</span>
-                  <ArrowUpRight size={14} aria-hidden className="shrink-0 transition-transform duration-200 group-hover:-translate-y-0.5 group-hover:translate-x-0.5" />
-                  <span className="sr-only">, otevřít v mapách</span>
-                </motion.a>
-              ) : null}
-            </AnimatePresence>
+              <AnimatePresence initial={false}>
+                {mode === 'all' && hasPin ? (
+                  <motion.button
+                    key="skola"
+                    type="button"
+                    onClick={showSchool}
+                    initial={{ opacity: 0, y: 6 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{ opacity: 0 }}
+                    transition={{ duration: 0.2, ease: EASE }}
+                    className={`absolute bottom-3 left-3 z-[500] inline-flex h-10 items-center rounded-full bg-white px-4 text-[13px] font-extrabold text-brand-ink shadow-[0_10px_26px_rgba(0,0,0,0.45)] ${FOCUS}`}
+                  >
+                    Ukázat školu
+                  </motion.button>
+                ) : null}
+                {mode === 'place' && hasPin ? (
+                  <motion.a
+                    key={current.key}
+                    href={mapHref}
+                    target="_blank"
+                    rel="noreferrer"
+                    initial={{ opacity: 0, y: 6 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{ opacity: 0 }}
+                    transition={{ duration: 0.2, ease: EASE }}
+                    className={`group absolute bottom-3 left-3 z-[500] inline-flex max-w-[calc(100%-1.5rem)] items-center gap-1.5 rounded-[18px] bg-white px-3.5 py-2 text-[13px] font-extrabold leading-[1.25] text-brand-ink shadow-[0_10px_26px_rgba(0,0,0,0.45)] ${FOCUS}`}
+                  >
+                    <span>{address}</span>
+                    <ArrowUpRight size={14} aria-hidden className="shrink-0 transition-transform duration-200 group-hover:-translate-y-0.5 group-hover:translate-x-0.5" />
+                    <span className="sr-only">, otevřít v mapách</span>
+                  </motion.a>
+                ) : null}
+              </AnimatePresence>
+            </div>
+            {/* Telefon: chystaná města mají na mapě jen jméno, proto to říká věta. Od 641 px to nese štítek. */}
+            {plannedNames.length > 0 ? (
+              <p className="mt-4 text-[15px] font-medium leading-6 text-white/75 min-[641px]:hidden">
+                {`Připravujeme: ${plannedNames.length > 1 ? `${plannedNames.slice(0, -1).join(', ')} a\u00a0${plannedNames[plannedNames.length - 1]}` : plannedNames[0]}.`}
+              </p>
+            ) : null}
           </div>
         ) : null}
 
         {/* turnusy vybraného města */}
-        <div className={`order-2 lg:order-3 ${pins.length > 0 ? 'lg:col-span-2' : ''}`}>
+        <div className={`order-2 lg:order-3 ${mapPins.length > 0 ? 'lg:col-span-2' : ''}`}>
           {/* Okraj navíc je místo pro stín tlačítka — obal s plynulou výškou by ho jinak uřízl.
               Nové město se jen rozsvítí (blok se s klíčem vymění hned). Čekat na odchod starého přes
               AnimatePresence mode="wait" nejde: při rychlém listování městy se odchod zasekl a pod kartou
@@ -714,7 +744,7 @@ export function CampPlaces({ places }: { places: CampPlace[] }) {
 
         {/* podrobnosti vybraného města — zůstávají na místě (vybraná záložka vydrží i po přepnutí města),
             jen se v nich vymění obsah. */}
-        <div className={`order-4 ${pins.length > 0 ? 'lg:col-span-2' : ''} md:px-3`}>
+        <div className={`order-4 ${mapPins.length > 0 ? 'lg:col-span-2' : ''} md:px-3`}>
           <PlaceInfo product={lead} coaches={coachesForIds(lead.coachIds ?? [])} />
         </div>
       </div>
