@@ -192,12 +192,13 @@ Next.js 15.5, React 19, App Router, Tailwind, framer-motion, Leaflet.
   Vlevo posuvný pás karet měst (fotka, jméno, škola, termín; jde táhnout prstem i šipkami), vpravo tmavá mapa
   **všech měst** (Leaflet). Město se dvěma a více turnusy má na mapě číslo u loga a „2 turnusy", na kartě obě data
   a pod kartou řádky „1. turnus", „2. turnus". Klik na město v mapě ho vybere a mapa přiblíží školu; tlačítko
-  „Všechna města" ji vrátí na přehled. Pod tím turnusy vybraného města (datum, cena, volná místa jednou větou,
-  tlačítko do appky), jedna věta (čas, věk, velikost skupiny) a podrobnosti psané textem: „V ceně" je vidět vždy,
-  „Co s sebou", „Jak se přihlásit" a „Dobré vědět" se rozbalují. Žádné záložky, žádné obrázky u položek.
+  „Všechna města" ji vrátí na přehled, „Ukázat školu" přiblíží školu vybraného města. Pod tím turnusy vybraného
+  města (datum, cena, volná místa jednou větou, tlačítko do appky), tři údaje (kdy, věk, skupina) a čtyři záložky:
+  „V ceně", „Co s sebou", „Jak se přihlásit" (tři kroky) a „Dobré vědět". Položky v záložkách jsou linkovaná
+  mřížka bez obrázků. (Podobu čistě textem s rozbalovacími řádky David 24. 12. odmítl — záložky nechat.)
   Při jediném městě zmizí šipky i tlačítko přehledu a mapa stojí rovnou u školy. Odkaz `/tabory?mesto=olomouc`
   otevře rovnou dané město.
-  Past: obsah vybraného města se nesmí měnit přes `AnimatePresence mode="wait"` — při rychlém listování se odchod
+  Past: obsah vybraného města ani záložky se nesmí měnit přes `AnimatePresence mode="wait"` — při rychlém listování se odchod
   zasekl a pod kartou jednoho města zůstaly termíny jiného. Blok se vymění hned (klíč) a jen se rozsvítí.
   Fotka produktu (`hero_image`) se na webu u táborů nepoužívá; fotky měst jsou v `public/mesta/` a v `CITY_VISUALS`,
   zdroje a licence v `teamvys.cz/zdroje-fotek-mest.md` (město bez fotky ukáže jméno na fialové ploše).

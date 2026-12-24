@@ -1,7 +1,7 @@
 'use client';
 
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
-import { ArrowRight, ArrowUpRight, ChevronLeft, ChevronRight, Plus } from 'lucide-react';
+import { ArrowRight, ArrowUpRight, ChevronLeft, ChevronRight } from 'lucide-react';
 import Image from 'next/image';
 import Link from 'next/link';
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
@@ -17,8 +17,11 @@ import { usePublicCoaches, type PublicCoachSummary } from '@/lib/use-public-coac
  * a podrobnosti. Dva turnusy v jednom městě = dva očíslované řádky, na mapě
  * číslo u loga a „2 turnusy" pod jménem.
  *
- * Všechno leží přímo na tmavé stránce, bez světlé karty kolem. Podrobnosti jsou
- * psané textem — žádné záložky ani obrázky u položek. Fotky z táborů sem nepatří.
+ * Všechno leží přímo na tmavé stránce, bez světlé karty kolem. Pod turnusy stojí
+ * tři údaje (kdy, věk, skupina) a podrobnosti v záložkách — podobu čistě textem
+ * s rozbalovacími řádky David 24. 12. 2026 odmítl („to předtím bylo lepší").
+ * Položky v záložkách jsou bez obrázků (ikony z knihovny mu připadaly „AI").
+ * Fotky z táborů sem nepatří.
  */
 
 const EASE = [0.22, 1, 0.36, 1] as const;
@@ -248,26 +251,18 @@ function TurnusRow({ product, order, alone }: { product: ParentProduct; order: n
   );
 }
 
-/* ---------- podrobnosti psané textem ---------- */
+/* ---------- podrobnosti v záložkách ---------- */
 
 /**
- * Položky za sebou jako řádek plakátu, oddělené lomítkem. Správce je píše volným textem,
- * takže žádné obrázky podle slov — jen písmo. Lomítko drží u své položky, řádek se láme mezi položkami.
+ * Položky „V ceně" a „Co s sebou" píše správce volným textem. Stojí v linkované mřížce
+ * jako řádky tabulky — bez obrázků, bez teček a bez fajfek.
  */
-function Lineup({ items, size }: { items: string[]; size: 'big' | 'calm' }) {
+function PlainList({ items }: { items: string[] }) {
   return (
-    <ul className={size === 'big' ? 'text-[1.3rem] font-extrabold leading-[1.5] tracking-tight text-white md:text-[1.75rem] md:leading-[1.5]' : 'text-[17px] font-bold leading-8 text-white/85 md:text-xl md:leading-9'}>
-      {items.map((item, i) => (
-        <li key={item} className="inline">
-          <span className="md:whitespace-nowrap">
-            {item}
-            {i < items.length - 1 ? (
-              <span aria-hidden className="font-black text-[#F12BB3]">
-                {'\u00a0\u00a0/'}
-              </span>
-            ) : null}
-          </span>
-          {i < items.length - 1 ? ' \u2009' : null}
+    <ul className="grid gap-x-10 sm:grid-cols-2 lg:grid-cols-3">
+      {items.map((item) => (
+        <li key={item} className="border-b border-white/10 py-3.5 text-base font-semibold leading-6 text-white md:py-4 md:text-[17px] md:leading-7">
+          {item}
         </li>
       ))}
     </ul>
@@ -281,22 +276,14 @@ const SIGNUP_STEPS = [
   { title: 'Dokumenty', text: 'Po zaplacení doplníš zdravotní dotazník a prohlášení k odchodu dítěte a lékům. Pak se ti ukáže vstupenka s QR kódem.' },
 ];
 
-// Tyhle údaje z adminu už nabídka ukazuje jinde (termín, čas, věk, skupina) nebo je říká „Jak se přihlásit".
+// Tyhle údaje z adminu už stránka ukazuje jinde (termín, čas, věk, skupina) nebo je říká záložka „Jak se přihlásit".
 const SHOWN_ELSEWHERE = new Set(['termin', 'cas', 'vek', 'kapacita', 'dokumenty', 'cena', 'misto']);
 
-const ROW = 'grid gap-x-10 gap-y-3 md:grid-cols-[15rem_minmax(0,1fr)]';
-const ROW_TITLE = 'text-xl font-black leading-7 tracking-tight text-white md:text-2xl md:leading-9';
+type InfoTab = { id: string; label: string; body: ReactNode };
 
-function thingsLabel(count: number) {
-  if (count === 1) return '1\u00a0věc';
-  return `${count}\u00a0${count < 5 ? 'věci' : 'věcí'}`;
-}
-
-type Fold = { id: string; title: string; hint: string; body: ReactNode };
-
-function PlaceDetails({ product, coaches }: { product: ParentProduct; coaches: PublicCoachSummary[] }) {
+function PlaceInfo({ product, coaches }: { product: ParentProduct; coaches: PublicCoachSummary[] }) {
   const uid = useId();
-  const [open, setOpen] = useState<string | null>(null);
+  const reduced = useReducedMotion();
   const included = (product.includedItems ?? []).filter(Boolean);
   const bring = (product.bringItems ?? []).filter(Boolean);
   const focus = product.trainingFocus.filter(Boolean).slice(0, 5);
@@ -307,14 +294,14 @@ function PlaceDetails({ product, coaches }: { product: ParentProduct; coaches: P
     ...extra,
   ];
 
-  const folds: Fold[] = [
-    ...(bring.length > 0 ? [{ id: 'sebou', title: 'Co s sebou', hint: thingsLabel(bring.length), body: <Lineup items={bring} size="calm" /> }] : []),
+  const tabs: InfoTab[] = [
+    ...(included.length > 0 ? [{ id: 'cena', label: 'V ceně', body: <PlainList items={included} /> }] : []),
+    ...(bring.length > 0 ? [{ id: 'sebou', label: 'Co s sebou', body: <PlainList items={bring} /> }] : []),
     {
       id: 'prihlaska',
-      title: 'Jak se přihlásit',
-      hint: 'Tři kroky v\u00a0aplikaci',
+      label: 'Jak se přihlásit',
       body: (
-        <ol className="grid gap-x-10 gap-y-6 lg:grid-cols-3">
+        <ol className="grid gap-x-10 gap-y-7 md:grid-cols-3">
           {SIGNUP_STEPS.map((step, i) => (
             <li key={step.title} className="flex gap-4">
               <span aria-hidden className="bg-gradient-to-br from-[#C084FC] to-[#F12BB3] bg-clip-text text-[2.75rem] font-black leading-[0.9] text-transparent" style={{ fontVariantNumeric: 'tabular-nums' }}>
@@ -333,13 +320,12 @@ function PlaceDetails({ product, coaches }: { product: ParentProduct; coaches: P
       ? [
           {
             id: 'vedet',
-            title: 'Dobré vědět',
-            hint: notes.length > 0 ? notes.map((note, i) => (i === 0 ? note.label : note.label.charAt(0).toLowerCase() + note.label.slice(1))).join(', ') : 'O\u00a0táboře',
+            label: 'Dobré vědět',
             body: (
-              <div className="grid gap-y-6">
-                {product.description ? <p className="max-w-[46rem] text-base font-medium leading-7 text-white/85 md:text-[17px] md:leading-8">{product.description}</p> : null}
+              <div className="grid gap-x-12 gap-y-7 lg:grid-cols-2">
+                {product.description ? <p className="text-base font-medium leading-7 text-white/85 md:text-[17px] md:leading-8">{product.description}</p> : null}
                 {notes.length > 0 ? (
-                  <dl className="grid max-w-[46rem] gap-5">
+                  <dl className="grid gap-5">
                     {notes.map((note) => (
                       <div key={note.label}>
                         <dt className="text-base font-black text-white">{note.label}</dt>
@@ -355,58 +341,57 @@ function PlaceDetails({ product, coaches }: { product: ParentProduct; coaches: P
       : []),
   ];
 
-  return (
-    <div className="divide-y divide-white/10 border-t border-white/10">
-      {included.length > 0 ? (
-        <div className={`${ROW} py-7 md:py-9`}>
-          <h3 className={ROW_TITLE}>V ceně</h3>
-          <Lineup items={included} size="big" />
-        </div>
-      ) : null}
+  const [active, setActive] = useState(tabs[0].id);
+  const current = tabs.find((tab) => tab.id === active) ?? tabs[0];
 
-      {folds.map((fold) => {
-        const shown = open === fold.id;
-        return (
-          <div key={fold.id}>
-            <h3>
-              <button
-                type="button"
-                id={`${uid}-${fold.id}-b`}
-                aria-expanded={shown}
-                aria-controls={`${uid}-${fold.id}-p`}
-                onClick={() => setOpen(shown ? null : fold.id)}
-                className={`group ${ROW} w-full items-center py-5 text-left md:py-6 ${FOCUS} rounded-md`}
-              >
-                <span className={ROW_TITLE}>{fold.title}</span>
-                <span className="flex items-center justify-between gap-6">
-                  <span className="text-base font-semibold leading-6 text-white/70 transition-colors duration-200 group-hover:text-white md:text-lg">{fold.hint}</span>
-                  <Plus size={24} strokeWidth={2.25} aria-hidden className={`shrink-0 text-white/70 transition-transform duration-200 ease-out group-hover:text-white ${shown ? 'rotate-45' : ''}`} />
-                </span>
-              </button>
-            </h3>
-            <AnimatePresence initial={false}>
-              {shown ? (
-                <motion.div
-                  key="panel"
-                  id={`${uid}-${fold.id}-p`}
-                  role="region"
-                  aria-labelledby={`${uid}-${fold.id}-b`}
-                  initial={{ height: 0, opacity: 0 }}
-                  animate={{ height: 'auto', opacity: 1 }}
-                  exit={{ height: 0, opacity: 0 }}
-                  transition={{ duration: 0.25, ease: EASE }}
-                  className="overflow-hidden"
-                >
-                  <div className={`${ROW} pb-8 pt-1 md:pb-10`}>
-                    <span aria-hidden className="hidden md:block" />
-                    {fold.body}
-                  </div>
-                </motion.div>
-              ) : null}
-            </AnimatePresence>
-          </div>
-        );
-      })}
+  return (
+    <div className="border-t border-white/10 pt-6 md:pt-7">
+      <div role="tablist" aria-label="Podrobnosti tábora" className="flex flex-wrap gap-x-7 gap-y-1 md:gap-x-9">
+        {tabs.map((tab) => {
+          const selected = tab.id === current.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              role="tab"
+              id={`${uid}-tab-${tab.id}`}
+              aria-selected={selected}
+              aria-controls={`${uid}-panel`}
+              onClick={() => setActive(tab.id)}
+              className={`relative rounded-md py-2.5 text-base font-black transition-colors duration-200 md:text-lg ${selected ? 'text-white' : 'text-white/70 hover:text-white'} ${FOCUS}`}
+            >
+              {tab.label}
+              {selected ? <motion.span layoutId={`${uid}-line`} className="absolute inset-x-0 bottom-0 h-[3px] rounded-full bg-gradient-to-r from-[#C084FC] to-[#F12BB3]" transition={{ duration: 0.25, ease: EASE }} /> : null}
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Nová záložka se jen rozsvítí a výška k ní dojede — bez čekání na odchod staré (viz past u turnusů). */}
+      <AutoHeight>
+        <motion.div
+          key={current.id}
+          role="tabpanel"
+          id={`${uid}-panel`}
+          aria-labelledby={`${uid}-tab-${current.id}`}
+          initial={{ opacity: 0, y: reduced ? 0 : 8 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.22, ease: EASE }}
+          className="pb-1 pt-5 md:pt-6"
+        >
+          {current.body}
+        </motion.div>
+      </AutoHeight>
+    </div>
+  );
+}
+
+/** Údaj s popiskem. `wide` = na telefonu přes celou šířku (čas je dlouhý), věk a skupina stojí vedle sebe pod ním. */
+function Fact({ label, value, wide }: { label: string; value: string; wide?: boolean }) {
+  return (
+    <div className={wide ? 'col-span-2 sm:col-span-1' : undefined}>
+      <dt className="text-[13px] font-bold leading-5 text-white/70">{label}</dt>
+      <dd className="mt-0.5 text-base font-black leading-6 text-white md:text-[17px]">{value}</dd>
     </div>
   );
 }
@@ -580,9 +565,6 @@ export function CampPlaces({ places }: { places: CampPlace[] }) {
   const dailyTime = /\d{1,2}[:.]\d{2}/.test(lead.secondaryMeta ?? '') ? lead.secondaryMeta.replace(/(\d)\s*[–-]\s*(\d)/g, '$1\u2060–\u2060$2') : null;
   const age = lead.ageFrom && lead.ageTo ? `${lead.ageFrom}–${lead.ageTo}\u00a0let` : null;
   const group = lead.capacityTotal > 0 ? `nejvýš ${lead.capacityTotal}\u00a0dětí` : null;
-  const forWhom = age && group ? `Pro děti ${age}, ve skupině ${group}.` : age ? `Pro děti ${age}.` : group ? `Ve skupině ${group}.` : null;
-  const basics = [dailyTime ? `${dailyTime}.` : null, forWhom].filter(Boolean).join(' ');
-
   const showSchool = () => {
     setMode('place');
     setRecenter((value) => value + 1);
@@ -653,6 +635,20 @@ export function CampPlaces({ places }: { places: CampPlace[] }) {
               </button>
             ) : null}
             <AnimatePresence initial={false}>
+              {mode === 'all' && hasPin ? (
+                <motion.button
+                  key="skola"
+                  type="button"
+                  onClick={showSchool}
+                  initial={{ opacity: 0, y: 6 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0 }}
+                  transition={{ duration: 0.2, ease: EASE }}
+                  className={`absolute bottom-3 left-3 z-[500] inline-flex h-10 items-center rounded-full bg-white px-4 text-[13px] font-extrabold text-brand-ink shadow-[0_10px_26px_rgba(0,0,0,0.45)] ${FOCUS}`}
+                >
+                  Ukázat školu
+                </motion.button>
+              ) : null}
               {mode === 'place' && hasPin ? (
                 <motion.a
                   key={current.key}
@@ -688,28 +684,23 @@ export function CampPlaces({ places }: { places: CampPlace[] }) {
                     <TurnusRow key={product.id} product={product} order={i + 1} alone={turnusy.length === 1} />
                   ))}
                 </ul>
-                {basics || (hasPin && mode === 'all') ? (
-                  <p className="border-t border-white/10 pt-6 text-base font-semibold leading-7 text-white/85 md:pt-7 md:text-lg md:leading-8">
-                    {basics}
-                    {hasPin && mode === 'all' ? (
-                      <>
-                        {basics ? ' ' : null}
-                        <button type="button" onClick={showSchool} className={`rounded font-black text-white underline decoration-[#F12BB3] decoration-2 underline-offset-4 transition-colors duration-200 hover:text-[#F9A8E0] ${FOCUS}`}>
-                          Ukázat školu na mapě
-                        </button>
-                      </>
-                    ) : null}
-                  </p>
+                {/* co platí pro všechny turnusy města */}
+                {dailyTime || age || group ? (
+                  <dl className="grid grid-cols-2 gap-x-10 gap-y-4 border-t border-white/10 pt-6 sm:grid-cols-3 md:pt-7">
+                    {dailyTime ? <Fact label="Kdy" value={dailyTime} wide /> : null}
+                    {age ? <Fact label="Věk" value={age} /> : null}
+                    {group ? <Fact label="Skupina" value={group} /> : null}
+                  </dl>
                 ) : null}
               </motion.div>
             </AutoHeight>
           </div>
         </div>
 
-        {/* podrobnosti vybraného města — zůstávají na místě (rozbalený řádek vydrží i po přepnutí města),
-            jen se v nich vymění obsah. Výšku si rozbalení animuje samo. */}
+        {/* podrobnosti vybraného města — zůstávají na místě (vybraná záložka vydrží i po přepnutí města),
+            jen se v nich vymění obsah. */}
         <div className={`order-4 ${pins.length > 0 ? 'lg:col-span-2' : ''} md:px-3`}>
-          <PlaceDetails product={lead} coaches={coachesForIds(lead.coachIds ?? [])} />
+          <PlaceInfo product={lead} coaches={coachesForIds(lead.coachIds ?? [])} />
         </div>
       </div>
     </div>
