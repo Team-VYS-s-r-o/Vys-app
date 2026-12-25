@@ -1576,10 +1576,14 @@ nebo nadiktuje dotaz; asistent odpoví z dat klubu a umí připravit nový produ
 
 - **Server:** `POST /api/admin/assistant` (`server/admin-assistant.js`, zapojeno v `server.js` před
   ošetřením chyb). Tělo `{ messages: [{ role, text }] }` — posílá se jen text rozhovoru, posledních 16 zpráv.
-  Odpověď `{ reply, actions }`. Hlídá `requireAdmin` + `assertOrgFullPlan`, denní limit 300 dotazů na klub.
-- **Model:** Anthropic Messages API přímo přes `fetch` jako ostatní AI na serveru. Výchozí
-  `claude-opus-5-6`, úsilí `medium`; jde změnit proměnnými `ADMIN_ASSISTANT_MODEL` a `ADMIN_ASSISTANT_EFFORT`.
-  Smyčka nejvýš 6 kol a 110 s. Posílá `fallbacks: "default"` (hlavička `anthropic-beta:
+  Odpověď `{ reply, actions }`. Hlídá `requireAdmin` + `assertOrgFullPlan`.
+- **Cena (od 25. 12. 2026 večer):** výchozí model `claude-haiku-5-5` (0,10 $ / 0,50 $ za milion tokenů), úsilí
+  `medium`; dotaz stojí jednotky haléřů. Strop na klub: 60 dotazů denně a 600 měsíčně (počítá se z
+  `admin_assistant_log`, i chybné dotazy). Vše jde změnit proměnnými `ADMIN_ASSISTANT_MODEL`,
+  `ADMIN_ASSISTANT_EFFORT`, `ADMIN_ASSISTANT_DAILY_LIMIT`, `ADMIN_ASSISTANT_MONTHLY_LIMIT`. Skutečnou útratu
+  ukáže součet `input_tokens` a `output_tokens` v té tabulce.
+- **Volání:** Anthropic Messages API přímo přes `fetch` jako ostatní AI na serveru. Smyčka nejvýš 6 kol a 110 s.
+  U modelů mimo řadu Haiku posílá `fallbacks: "default"` (hlavička `anthropic-beta:
   server-side-fallback-2026-07-01`); když to API odmítne (400), jede dál bez toho.
 - **Nástroje na čtení** (každý dotaz má `.eq('org_id', …)`): `prehled_klubu`, `seznam_produktu`,
   `nfc_karticky`, `dochazka_deti`, `dochazka_mista`, `hledej_dite`, `permanentky`, `deti_seznam`, `trzby`,

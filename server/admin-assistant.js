@@ -9,11 +9,17 @@
 // Všechny dotazy jsou omezené na klub přihlášeného správce (org_id). Modelu se neposílají telefony,
 // e-maily, adresy, rodná čísla ani zdravotní údaje.
 
-const MODEL = process.env.ADMIN_ASSISTANT_MODEL || 'claude-opus-5-6';
+// Cena: výchozí je nejlevnější současný model (0,10 $ za milion tokenů na vstupu, 0,50 $ na výstupu),
+// jeden dotaz stojí jednotky haléřů. Dražší model jde zapnout proměnnou, limity níž drží strop útraty.
+const MODEL = process.env.ADMIN_ASSISTANT_MODEL || 'claude-haiku-5-5';
 const EFFORT = process.env.ADMIN_ASSISTANT_EFFORT || 'medium';
+// Náhradní model při odmítnutí umí API jen u větších modelů, u řady Haiku by pole vrátilo chybu.
+const MODEL_HAS_FALLBACKS = !/haiku/i.test(MODEL);
 const MAX_TURNS = 6;
 const TIME_BUDGET_MS = 110000;
-const DAILY_LIMIT = 300;
+const positiveInt = (value, fallback) => (Number.isInteger(Number(value)) && Number(value) > 0 ? Number(value) : fallback);
+const DAILY_LIMIT = positiveInt(process.env.ADMIN_ASSISTANT_DAILY_LIMIT, 60);
+const MONTHLY_LIMIT = positiveInt(process.env.ADMIN_ASSISTANT_MONTHLY_LIMIT, 600);
 const FALLBACK_BETA = 'server-side-fallback-2026-07-01';
 
 const WEEK_DAYS = ['Pondělí', 'Úterý', 'Středa', 'Čtvrtek', 'Pátek', 'Sobota', 'Neděle'];
@@ -700,7 +706,7 @@ function createTools({ supabase, orgId, orgName }) {
 
 // ---------- volání modelu ----------
 
-let fallbackSupported = true;
+let fallbackSupported = MODEL_HAS_FALLBACKS;
 
 async function callModel(apiKey, body, fetchImpl, timeoutMs = 90000) {
   const send = (withFallback) => fetchImpl('https://api.anthropic.com/v1/messages', {
@@ -763,7 +769,7 @@ async function runAssistant({ apiKey, supabase, orgId, orgName, adminName, messa
   const isoToday = now.toLocaleDateString('sv-SE', { timeZone: 'Europe/Prague' });
   const body = {
     model: MODEL,
-    max_tokens: 8000,
+    max_tokens: 6000,
     output_config: { effort: EFFORT },
     // Nástroje a stálá část zadání se ukládají do mezipaměti; datum a klub jsou až za ní.
     system: [
@@ -837,10 +843,18 @@ function registerAdminAssistant(app, deps) {
     const messages = conversationFromRequest(request.body?.messages);
     if (!messages) throw httpError('Napiš dotaz.', 400);
 
-    const dayStart = new Date();
-    dayStart.setUTCHours(0, 0, 0, 0);
-    const { count: usedToday } = await supabase.from('admin_assistant_log').select('id', { count: 'exact', head: true }).eq('org_id', orgId).gte('created_at', dayStart.toISOString());
-    if ((usedToday || 0) >= DAILY_LIMIT) throw httpError(`Dnešní limit ${DAILY_LIMIT} dotazů na asistenta je vyčerpaný. Zítra pojede znovu.`, 429);
+    // Strop útraty: počítá se každý dotaz klubu, i ten, který skončil chybou.
+    const now = new Date();
+    const dayStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+    const monthStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
+    const usedSince = async (since) => {
+      const { count, error } = await supabase.from('admin_assistant_log').select('id', { count: 'exact', head: true }).eq('org_id', orgId).gte('created_at', since.toISOString());
+      if (error) throw error;
+      return count || 0;
+    };
+    const [usedToday, usedThisMonth] = await Promise.all([usedSince(dayStart), usedSince(monthStart)]);
+    if (usedThisMonth >= MONTHLY_LIMIT) throw httpError(`Tento měsíc už asistent odpověděl na ${MONTHLY_LIMIT} dotazů, víc jich v měsíci není. Od prvního pojede znovu.`, 429);
+    if (usedToday >= DAILY_LIMIT) throw httpError(`Dnešní limit ${DAILY_LIMIT} dotazů na asistenta je vyčerpaný. Zítra pojede znovu.`, 429);
 
     const { data: org } = await supabase.from('organizations').select('name').eq('id', orgId).maybeSingle();
     const question = messages[messages.length - 1].content;
