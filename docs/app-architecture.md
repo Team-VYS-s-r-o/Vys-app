@@ -1568,3 +1568,33 @@ obě najednou, i když na jednu žádné dítě nepřišlo. Hodina se sama nema�
   u Trenérů v menu (zhasne po otevření sekce, id `emptyhour:<zápis>`). Počítají se jen nevyplacené. Smazání košem hodinu z upozornění
   hned odebere. Ukázka `testadmin1` má jednu vymyšlenou (`demo-fetch.ts`).
 - Koordinátor ani trenér to v appce nevidí.
+
+## AI asistent správce v adminu (od 25. 12. 2026)
+
+Tlačítko **Asistent** vpravo dole v adminu (jen plná verze, `orgFlags.plan_full`). Správce napíše
+nebo nadiktuje dotaz; asistent odpoví z dat klubu a umí připravit nový produkt nebo zprávu rodičům.
+
+- **Server:** `POST /api/admin/assistant` (`server/admin-assistant.js`, zapojeno v `server.js` před
+  ošetřením chyb). Tělo `{ messages: [{ role, text }] }` — posílá se jen text rozhovoru, posledních 16 zpráv.
+  Odpověď `{ reply, actions }`. Hlídá `requireAdmin` + `assertOrgFullPlan`, denní limit 300 dotazů na klub.
+- **Model:** Anthropic Messages API přímo přes `fetch` jako ostatní AI na serveru. Výchozí
+  `claude-opus-5-6`, úsilí `medium`; jde změnit proměnnými `ADMIN_ASSISTANT_MODEL` a `ADMIN_ASSISTANT_EFFORT`.
+  Smyčka nejvýš 6 kol a 110 s. Posílá `fallbacks: "default"` (hlavička `anthropic-beta:
+  server-side-fallback-2026-07-01`); když to API odmítne (400), jede dál bez toho.
+- **Nástroje na čtení** (každý dotaz má `.eq('org_id', …)`): `prehled_klubu`, `seznam_produktu`,
+  `nfc_karticky`, `dochazka_deti`, `dochazka_mista`, `hledej_dite`, `permanentky`, `deti_seznam`, `trzby`,
+  `treneri`, `hodnoceni_treninku`. Modelu se neposílají telefony, e-maily, adresy, rodná čísla ani zdravotní údaje.
+- **Nástroje na zápis jsou jen návrhy:** `navrhni_produkt`, `navrhni_zpravu_rodicum`, `otevri_sekci` nic
+  neukládají. Vrátí `actions`, admin je ukáže jako kartu a zápis proběhne až po kliknutí, stejnou cestou jako
+  z formulářů: `addAdminCreatedProduct` → `POST /api/admin/products`, `sendBroadcast` → `POST /api/admin/broadcasts`
+  (odeslání zprávy se potvrzuje dvakrát, SMS asistent neposílá). Příjemce zprávy vybírá server z dětí klubu.
+- **Sklad NFC** se počítá stejně jako v sekci NFC kartičky: nakoupeno − vydané − ztracené a proplacené.
+- **Docházka dětí** se zapisuje jménem (`child_attendance_records.attendees[].name`), ne id dítěte: dvě děti
+  se stejným jménem asistent sečte dohromady.
+- **Záznam:** tabulka `admin_assistant_log` (dotaz, odpověď, použité nástroje, návrhy, spotřeba, chyba).
+  RLS zapnuté bez pravidel, čte a píše jen server. Podle ní běží denní limit a dá se v ní dohledat špatná odpověď.
+- **Admin:** `src/components/admin/admin-assistant.tsx`, připojeno na konci `admin-dashboard.tsx`;
+  volání `askAdminAssistant` v `lib/api-client.ts`. V sekci Chat se tlačítko zmenší a posune nad psaní zprávy.
+  Ukázkový režim odpovídá z vymyšlených dat (`assistantDemoReply` v `lib/demo/demo-fetch.ts`).
+- **Past:** nový nástroj = definice v `TOOLS` i funkce v `createTools`; zápisový nástroj nikdy nesmí
+  zapisovat sám, jen přidat položku do `actions`.

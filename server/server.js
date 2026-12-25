@@ -6,6 +6,7 @@ const nodemailer = require('nodemailer');
 const QRCode = require('qrcode');
 const Stripe = require('stripe');
 const { createClient } = require('@supabase/supabase-js');
+const { registerAdminAssistant } = require('./admin-assistant');
 
 dotenv.config();
 
@@ -19790,6 +19791,19 @@ app.post('/api/staff/forgotten-attendance/:id/resolve', asyncRoute(async (reques
   const [updated] = await forgottenForStaff(orgId, regionPlaces, claimed);
   response.json({ request: updated || null, recordIds: records.map((record) => record.id), notified });
 }));
+
+// AI asistent správce klubu: dotazy na data klubu a návrhy produktu a zprávy rodičům, které správce
+// potvrzuje tlačítkem. Nástroje a zadání modelu jsou v admin-assistant.js.
+registerAdminAssistant(app, {
+  asyncRoute,
+  requireServices,
+  requireAdmin,
+  adminOrgId,
+  assertOrgFullPlan,
+  httpError,
+  getSupabase: () => supabase,
+  getApiKey: () => anthropicApiKey,
+});
 
 app.use((error, request, response, _next) => {
   // Chyba přišla ze Stripu klubu (výplaty trenérům jeho klíčem) — není to potíž u nás.
