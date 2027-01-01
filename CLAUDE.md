@@ -9,6 +9,7 @@ Admin web běží z **`/Users/davidkropac/Desktop/aplikacevys.cz`** (aplikacevys
 - Commit, push, build i deploy dělat rovnou bez ptaní (stálé svolení).
 - E-maily lidem NEPOSÍLAT — David chce hotové texty, posílá si je sám.
   **Výjimka (David 10. 12. 2026):** odpovědi rodičům a zájemcům o kroužky a workshopy (info@teamvys.cz) odesílá chat **Mailingy** i naplánovaný asistent `komu-se-ozvat` sám, nenechává je v konceptech (jen běžné dotazy s ověřenými fakty; školám, halám, trenérům a nic o penězích). Postup a pasti: paměť `reference_mailing_odpovedi_rodicum.md` a `reference_asistent_komu_se_ozvat.md`.
+  **Výjimka (David 1. 1. 2027):** naplánovaný asistent `rozjezd-krouzku` (každý den 10:30 a 15:30) sám dává příspěvky „Hledáme trenéry“ do facebookových skupin z Davidova profilu, čte zprávy na Facebooku a Instagramu, zájemcům o trénování posílá otázky e-mailem z info@ i přímo v těch zprávách a ve schválených městech píše školám a halám poptávky tělocvičen. Nové město jen navrhuje, schvaluje ho David. Nikomu nic neslibuje a o penězích smí říct jen 500 Kč za odučenou hodinu. Davidovi hlásí do Poznámek, Připomínek a Kalendáře „Rozjezd kroužků“. Paměť `reference_asistent_rozjezd_krouzku.md`.
 
 ## Deploy serveru — POZOR
 Vercel projekt `server` (prj_10j4ed9mkGUeYVMTiC2fVjqOds9b) má root-directory = `server`.
