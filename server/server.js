@@ -6336,6 +6336,26 @@ app.get('/api/parent/purchases/:id/confirmation.pdf', asyncRoute(async (request,
     payer = data || null;
   }
 
+  // Pojišťovna (VZP, 29. 12. 2026) odmítla doklad, kde byla jen obecná „pohybová
+  // aktivita" — musí na něm být konkrétní druh sportu. Bereme ho z klubu.
+  const { data: sportOrg } = await supabase
+    .from('organizations')
+    .select('sport_type')
+    .eq('id', orgId)
+    .maybeSingle();
+  const sport = (optionalString(sportOrg?.sport_type) || (orgId === VYS_ORG_ID ? 'parkour' : ''))
+    .replace(/\s+/g, ' ').trim().slice(0, 60) || null;
+
+  let birthLabel = null;
+  if (purchase.participant_id) {
+    const { data: child } = await supabase
+      .from('participants')
+      .select('date_of_birth')
+      .eq('id', purchase.participant_id)
+      .maybeSingle();
+    birthLabel = formatConfirmationDate(child?.date_of_birth);
+  }
+
   const PDFDocument = require('pdfkit');
   const path = require('path');
   const fontRegular = path.join(__dirname, 'assets/fonts/Inter-Regular.ttf');
@@ -6359,7 +6379,9 @@ app.get('/api/parent/purchases/:id/confirmation.pdf', asyncRoute(async (request,
 
   const amountLabel = `${Number(purchase.amount || 0).toLocaleString('cs-CZ')} Kč`;
   const paidAtLabel = formatConfirmationDate(purchase.paid_at) || formatConfirmationDate(purchase.created_at);
-  const activityLabel = confirmationActivityLabel(purchase.type, orgId);
+  const activityLabel = sport && purchase.type === 'Kroužek'
+    ? `sportovní kroužek (${sport}) — pravidelné tréninky`
+    : confirmationActivityLabel(purchase.type, orgId);
   const issuedLabel = new Date().toLocaleDateString('cs-CZ');
 
   const labelX = doc.page.margins.left;
@@ -6401,7 +6423,9 @@ app.get('/api/parent/purchases/:id/confirmation.pdf', asyncRoute(async (request,
 
   sectionTitle('Údaje o platbě');
   row('Účastník', purchase.participant_name);
+  row('Datum narození', birthLabel);
   row('Název aktivity', purchase.title);
+  row('Druh sportu', sport);
   row('Druh aktivity', activityLabel);
   row('Místo konání', purchase.place);
   row('Termín', purchase.event_date);
@@ -6413,6 +6437,7 @@ app.get('/api/parent/purchases/:id/confirmation.pdf', asyncRoute(async (request,
   doc.moveDown(1);
   doc.font('regular').fontSize(10.5).fillColor('#0f172a').text(
     `Potvrzujeme, že výše uvedená platba za účastníka ${purchase.participant_name || ''} byla uhrazena v plné výši ${amountLabel}. `
+    + (sport ? `Druh sportu, který účastník u nás navštěvuje: ${sport}. ` : '')
     + 'Toto potvrzení se vystavuje na žádost plátce, zejména pro účely čerpání příspěvku z fondu prevence zdravotní pojišťovny nebo příspěvku zaměstnavatele na pohybové aktivity dětí.',
     labelX,
     doc.y,
